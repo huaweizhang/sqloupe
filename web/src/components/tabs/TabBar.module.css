@@ -1,0 +1,121 @@
+.bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: var(--tabbar-height);
+  flex: none;
+  padding: 0 var(--space-2) 0 0;
+  background: var(--bg-app);
+  border-bottom: 1px solid var(--border);
+}
+
+.tabs {
+  display: flex;
+  align-self: stretch;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.tab {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 96px;
+  max-width: 200px;
+  padding: 0 6px 0 14px;
+  border-right: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: var(--text-md);
+  cursor: default;
+  user-select: none;
+  transition:
+    background var(--duration) var(--ease),
+    color var(--duration) var(--ease);
+}
+.tab:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.tab.active {
+  background: var(--bg-panel);
+  color: var(--text);
+}
+/* The active tab merges into the toolbar below it. */
+.tab.active::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 1px;
+  background: var(--bg-panel);
+}
+.tab.active::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--accent);
+}
+
+.dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+.pulse {
+  animation: pulse 1s ease-in-out infinite;
+}
+@keyframes pulse {
+  50% {
+    opacity: 0.25;
+  }
+}
+
+.title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rename {
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  padding: 0 4px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  outline: none;
+}
+
+.close {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-sm);
+  color: var(--text-faint);
+  opacity: 0;
+  transition: opacity var(--duration) var(--ease);
+}
+.tab:hover .close,
+.tab.active .close {
+  opacity: 1;
+}
+.close:hover {
+  background: var(--bg-active);
+  color: var(--text);
+}
+.close svg {
+  width: 13px;
+  height: 13px;
+}

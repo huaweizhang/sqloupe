@@ -1,0 +1,330 @@
+package engine
+
+import (
+	"context"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"math"
+	"net"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/go-mysql-org/go-mysql/client"
+	"github.com/go-mysql-org/go-mysql/mysql"
+)
+
+// binaryCharset is MySQL's charset id for "binary" (no character set).
+const binaryCharset = 63
+
+// mysqlConn uses go-mysql's low-level client: it streams rows and reports the
+// affected-row count of every statement, which database/sql cannot do for a
+// statement whose kind is not known in advance.
+type mysqlConn struct {
+	c      *client.Conn
+	target Target
+	broken atomic.Bool // set from the kill goroutine too
+}
+
+func connectMySQL(ctx context.Context, t Target) (conn, error) {
+	c, err := dialMySQL(ctx, t)
+	if err != nil {
+		return nil, mysqlError(err)
+	}
+	if t.ReadOnly {
+		if _, err := c.Execute("SET SESSION TRANSACTION READ ONLY"); err != nil {
+			c.Close()
+			return nil, mysqlError(err)
+		}
+	}
+	return &mysqlConn{c: c, target: t}, nil
+}
+
+// dialMySQL opens a raw connection. "prefer" tries TLS and falls back to
+// plain text when the server has no TLS support, like libpq does.
+func dialMySQL(ctx context.Context, t Target) (*client.Conn, error) {
+	c, err := dialMySQLWith(ctx, t, t.TLS)
+	if t.TLS == "prefer" && err != nil && strings.Contains(err.Error(), "does not support TLS") {
+		c, err = dialMySQLWith(ctx, t, "disable")
+	}
+	return c, err
+}
+
+func dialMySQLWith(ctx context.Context, t Target, tlsMode string) (*client.Conn, error) {
+	addr := net.JoinHostPort(t.Host, strconv.Itoa(t.Port))
+	configure := func(c *client.Conn) error {
+		switch tlsMode {
+		case "prefer", "require":
+			c.UseSSL(true) // encrypted, certificate not verified (like libpq)
+		case "verify-full":
+			c.UseSSL(false)
+		}
+		// Without this the server refuses to let procedures return result sets.
+		return c.SetCapability(mysql.CLIENT_MULTI_RESULTS)
+	}
+	return client.ConnectWithContext(ctx, addr, t.Username, t.Password, t.Database, connectTimeout, configure)
+}
+
+func (m *mysqlConn) exec(ctx context.Context, sql string, rowLimit int) ([]Result, error) {
+	// go-mysql has no context support: cancel by killing the statement from a
+	// second connection, then wait for the kill before returning so it can
+	// never hit a later statement.
+	killed := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(killed)
+		m.kill()
+	})
+	defer func() {
+		if !stop() {
+			<-killed
+		}
+	}()
+
+	start := time.Now()
+	if isCall(sql) {
+		return m.execMulti(sql, rowLimit, start)
+	}
+
+	res := Result{}
+	var result mysql.Result
+	err := m.c.ExecuteSelectStreaming(sql, &result,
+		func(row []mysql.FieldValue) error {
+			res.RowCount++
+			if len(res.Rows) < rowLimit {
+				res.Rows = append(res.Rows, mysqlRow(res.Columns, row))
+			}
+			return nil
+		},
+		func(r *mysql.Result) error {
+			res.Columns = mysqlColumns(r.Fields)
+			return nil
+		})
+	if err != nil {
+		return nil, m.fail(err)
+	}
+	finishMySQLResult(&res, &result, sql, start)
+	return []Result{res}, nil
+}
+
+// execMulti handles CALL, which can return several result sets. Each set is
+// buffered by the driver, which is fine for procedure output.
+func (m *mysqlConn) execMulti(sql string, rowLimit int, start time.Time) ([]Result, error) {
+	results := []Result{}
+	var firstErr error
+	_, err := m.c.ExecuteMultiple(sql, func(r *mysql.Result, err error) {
+		if err != nil {
+			firstErr = firstError(firstErr, err)
+			return
+		}
+		res := Result{}
+		if r.Resultset != nil && len(r.Fields) > 0 {
+			res.Columns = mysqlColumns(r.Fields)
+			res.RowCount = int64(len(r.Values))
+			for _, row := range r.Values[:min(len(r.Values), rowLimit)] {
+				res.Rows = append(res.Rows, mysqlRow(res.Columns, row))
+			}
+		}
+		finishMySQLResult(&res, r, sql, start)
+		results = append(results, res)
+		start = time.Now()
+	})
+	if err = firstError(firstErr, err); err != nil {
+		return results, m.fail(err)
+	}
+	return results, nil
+}
+
+func finishMySQLResult(res *Result, r *mysql.Result, sql string, start time.Time) {
+	res.Truncated = res.RowCount > int64(len(res.Rows))
+	res.DurationMs = millis(time.Since(start))
+	if len(res.Columns) > 0 {
+		res.Command = fmt.Sprintf("SELECT %d", res.RowCount)
+		return
+	}
+	res.AffectedRows = int64(r.AffectedRows)
+	res.Command = mysqlCommand(sql, res.AffectedRows)
+}
+
+// mysqlCommand builds a PostgreSQL-style command tag ("UPDATE 3", "CREATE"),
+// which MySQL does not send.
+func mysqlCommand(sql string, affected int64) string {
+	verb := "OK"
+	if fields := strings.Fields(sql); len(fields) > 0 {
+		verb = strings.ToUpper(strings.TrimRight(fields[0], "(;"))
+	}
+	switch verb {
+	case "INSERT", "REPLACE", "UPDATE", "DELETE":
+		return fmt.Sprintf("%s %d", verb, affected)
+	}
+	return verb
+}
+
+// kill runs KILL QUERY for this connection's thread. If that is impossible
+// the socket is closed, which also unblocks the waiting read.
+func (m *mysqlConn) kill() {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	killer, err := dialMySQL(ctx, m.target)
+	if err == nil {
+		defer killer.Close()
+		_, err = killer.Execute(fmt.Sprintf("KILL QUERY %d", m.c.GetConnectionID()))
+	}
+	if err != nil {
+		m.broken.Store(true)
+		m.c.Close()
+	}
+}
+
+// fail records whether err left the connection unusable. Server-reported
+// errors (bad SQL, killed query) do not; I/O errors do.
+func (m *mysqlConn) fail(err error) error {
+	var myErr *mysql.MyError
+	if !errors.As(err, &myErr) {
+		m.broken.Store(true)
+	}
+	return mysqlError(err)
+}
+
+func (m *mysqlConn) serverVersion() string { return "MySQL " + m.c.GetServerVersion() }
+
+func (m *mysqlConn) alive() bool { return !m.broken.Load() }
+
+func (m *mysqlConn) close() error { return m.c.Close() }
+
+func isCall(sql string) bool {
+	fields := strings.Fields(sql)
+	return len(fields) > 0 && strings.EqualFold(fields[0], "call")
+}
+
+func mysqlColumns(fields []*mysql.Field) []Column {
+	cols := make([]Column, len(fields))
+	for i, f := range fields {
+		name, kind := mysqlType(f)
+		cols[i] = Column{Name: string(f.Name), Type: name, Kind: kind}
+	}
+	return cols
+}
+
+func mysqlType(f *mysql.Field) (string, Kind) {
+	binary := f.Charset == binaryCharset
+	unsigned := ""
+	if f.Flag&mysql.UNSIGNED_FLAG != 0 {
+		unsigned = " unsigned"
+	}
+
+	switch f.Type {
+	case mysql.MYSQL_TYPE_TINY:
+		return "tinyint" + unsigned, KindNumber
+	case mysql.MYSQL_TYPE_SHORT:
+		return "smallint" + unsigned, KindNumber
+	case mysql.MYSQL_TYPE_INT24:
+		return "mediumint" + unsigned, KindNumber
+	case mysql.MYSQL_TYPE_LONG:
+		return "int" + unsigned, KindNumber
+	case mysql.MYSQL_TYPE_LONGLONG:
+		return "bigint" + unsigned, KindNumber
+	case mysql.MYSQL_TYPE_FLOAT:
+		return "float", KindNumber
+	case mysql.MYSQL_TYPE_DOUBLE:
+		return "double", KindNumber
+	case mysql.MYSQL_TYPE_DECIMAL, mysql.MYSQL_TYPE_NEWDECIMAL:
+		return "decimal", KindNumber
+	case mysql.MYSQL_TYPE_YEAR:
+		return "year", KindNumber
+	case mysql.MYSQL_TYPE_DATE, mysql.MYSQL_TYPE_NEWDATE:
+		return "date", KindTime
+	case mysql.MYSQL_TYPE_TIME, mysql.MYSQL_TYPE_TIME2:
+		return "time", KindTime
+	case mysql.MYSQL_TYPE_DATETIME, mysql.MYSQL_TYPE_DATETIME2:
+		return "datetime", KindTime
+	case mysql.MYSQL_TYPE_TIMESTAMP, mysql.MYSQL_TYPE_TIMESTAMP2:
+		return "timestamp", KindTime
+	case mysql.MYSQL_TYPE_JSON:
+		return "json", KindJSON
+	case mysql.MYSQL_TYPE_BIT:
+		return "bit", KindBinary
+	case mysql.MYSQL_TYPE_GEOMETRY:
+		return "geometry", KindBinary
+	case mysql.MYSQL_TYPE_VECTOR:
+		return "vector", KindBinary
+	case mysql.MYSQL_TYPE_VARCHAR, mysql.MYSQL_TYPE_VAR_STRING:
+		if binary {
+			return "varbinary", KindBinary
+		}
+		return "varchar", KindText
+	case mysql.MYSQL_TYPE_STRING:
+		switch {
+		case f.Flag&mysql.ENUM_FLAG != 0:
+			return "enum", KindText
+		case f.Flag&mysql.SET_FLAG != 0:
+			return "set", KindText
+		case binary:
+			return "binary", KindBinary
+		}
+		return "char", KindText
+	case mysql.MYSQL_TYPE_TINY_BLOB, mysql.MYSQL_TYPE_MEDIUM_BLOB, mysql.MYSQL_TYPE_LONG_BLOB, mysql.MYSQL_TYPE_BLOB:
+		if binary {
+			return "blob", KindBinary
+		}
+		return "text", KindText
+	default:
+		return fmt.Sprintf("type:%d", f.Type), KindText
+	}
+}
+
+func mysqlRow(cols []Column, values []mysql.FieldValue) []*string {
+	row := make([]*string, len(values))
+	for i := range values {
+		row[i] = mysqlValue(cols[i].Kind, &values[i])
+	}
+	return row
+}
+
+func mysqlValue(kind Kind, v *mysql.FieldValue) *string {
+	var s string
+	switch v.Type {
+	case mysql.FieldValueTypeNull:
+		return nil
+	case mysql.FieldValueTypeUnsigned:
+		s = strconv.FormatUint(v.AsUint64(), 10)
+	case mysql.FieldValueTypeSigned:
+		s = strconv.FormatInt(v.AsInt64(), 10)
+	case mysql.FieldValueTypeFloat:
+		s = formatFloat(v.AsFloat64())
+	case mysql.FieldValueTypeString:
+		if kind == KindBinary {
+			s = "0x" + hex.EncodeToString(v.AsString())
+		} else {
+			s = string(v.AsString()) // copies the driver's reused buffer
+		}
+	}
+	return &s
+}
+
+// formatFloat prints like JavaScript: plain digits for ordinary magnitudes,
+// exponent notation only for very large or very small numbers.
+func formatFloat(f float64) string {
+	if abs := math.Abs(f); abs != 0 && (abs < 1e-6 || abs >= 1e21) {
+		return strconv.FormatFloat(f, 'g', -1, 64)
+	}
+	return strconv.FormatFloat(f, 'f', -1, 64)
+}
+
+func mysqlError(err error) error {
+	var myErr *mysql.MyError
+	if errors.As(err, &myErr) {
+		return &Error{Message: myErr.Message, Code: strconv.Itoa(int(myErr.Code))}
+	}
+	return err
+}
+
+func firstError(errs ...error) error {
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}

@@ -1,0 +1,116 @@
+/*
+ * Design tokens. Components use only these variables, so a theme is just a
+ * different set of values. The dark theme is the default; light applies when
+ * <html data-theme="light">.
+ */
+:root {
+  --font-ui: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-md: 13px;
+  --text-lg: 15px;
+
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 10px;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+
+  --sidebar-width: 248px;
+  --tabbar-height: 38px;
+  --toolbar-height: 44px;
+  --row-height: 26px;
+
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --duration: 120ms;
+
+  color-scheme: dark;
+  --bg-app: #0e1014;
+  --bg-sidebar: #121419;
+  --bg-panel: #15181d;
+  --bg-elevated: #1c1f26;
+  --bg-input: #101216;
+  --bg-hover: rgba(255, 255, 255, 0.045);
+  --bg-active: rgba(255, 255, 255, 0.08);
+  --bg-stripe: rgba(255, 255, 255, 0.018);
+
+  --border: #23262e;
+  --border-strong: #31353f;
+
+  --text: #e3e5ea;
+  --text-muted: #9ba1ad;
+  --text-faint: #666c78;
+
+  --accent: #7d8bff;
+  --accent-hover: #929eff;
+  --accent-soft: rgba(125, 139, 255, 0.15);
+  --accent-contrast: #0e1014;
+  --selection: rgba(125, 139, 255, 0.28);
+
+  --danger: #f27a7d;
+  --danger-soft: rgba(242, 122, 125, 0.12);
+  --success: #5fcf9a;
+  --success-soft: rgba(95, 207, 154, 0.12);
+  --warning: #e8b35a;
+  --warning-soft: rgba(232, 179, 90, 0.12);
+
+  --shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.45), 0 0 0 1px var(--border-strong);
+
+  --syntax-keyword: #9aa6ff;
+  --syntax-string: #a6d58f;
+  --syntax-number: #f0a670;
+  --syntax-comment: #5f6673;
+  --syntax-function: #76c9e8;
+  --syntax-type: #e2bf72;
+  --syntax-operator: #9ba1ad;
+  --syntax-variable: #e3e5ea;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg-app: #f6f7f9;
+  --bg-sidebar: #f0f1f4;
+  --bg-panel: #ffffff;
+  --bg-elevated: #ffffff;
+  --bg-input: #ffffff;
+  --bg-hover: rgba(15, 20, 30, 0.045);
+  --bg-active: rgba(15, 20, 30, 0.08);
+  --bg-stripe: rgba(15, 20, 30, 0.022);
+
+  --border: #e3e5ea;
+  --border-strong: #d2d5dc;
+
+  --text: #1c1f26;
+  --text-muted: #5c6370;
+  --text-faint: #8f95a1;
+
+  --accent: #4f5ff0;
+  --accent-hover: #3f4fe4;
+  --accent-soft: rgba(79, 95, 240, 0.1);
+  --accent-contrast: #ffffff;
+  --selection: rgba(79, 95, 240, 0.18);
+
+  --danger: #d6454b;
+  --danger-soft: rgba(214, 69, 75, 0.08);
+  --success: #1f9d63;
+  --success-soft: rgba(31, 157, 99, 0.09);
+  --warning: #b97b12;
+  --warning-soft: rgba(185, 123, 18, 0.1);
+
+  --shadow-popover: 0 12px 32px rgba(20, 25, 40, 0.14), 0 0 0 1px var(--border-strong);
+
+  --syntax-keyword: #4f5ff0;
+  --syntax-string: #2f8a4c;
+  --syntax-number: #c05a12;
+  --syntax-comment: #9399a4;
+  --syntax-function: #0a7aa3;
+  --syntax-type: #9a6a00;
+  --syntax-operator: #5c6370;
+  --syntax-variable: #1c1f26;
+}

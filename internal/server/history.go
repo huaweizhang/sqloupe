@@ -1,0 +1,31 @@
+package server
+
+import (
+	"net/http"
+	"strconv"
+
+	"db-web/internal/store"
+)
+
+func (s *Server) listHistory(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	filter := store.HistoryFilter{Search: q.Get("q")}
+	filter.ConnectionID, _ = strconv.ParseInt(q.Get("connectionId"), 10, 64)
+	filter.BeforeID, _ = strconv.ParseInt(q.Get("before"), 10, 64)
+	filter.Limit, _ = strconv.Atoi(q.Get("limit"))
+
+	list, err := s.store.ListHistory(r.Context(), filter)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
+}
+
+func (s *Server) clearHistory(w http.ResponseWriter, r *http.Request) {
+	if err := s.store.ClearHistory(r.Context()); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

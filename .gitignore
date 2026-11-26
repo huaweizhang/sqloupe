@@ -1,0 +1,6 @@
+/bin/
+/web/node_modules/
+# Build output is embedded into the binary; only the placeholder is tracked.
+/web/dist/*
+!/web/dist/.keep
+.DS_Store

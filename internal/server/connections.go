@@ -1,0 +1,120 @@
+package server
+
+import (
+	"context"
+	"net/http"
+	"time"
+
+	"db-web/internal/engine"
+	"db-web/internal/store"
+)
+
+func (s *Server) listConnections(w http.ResponseWriter, r *http.Request) {
+	list, err := s.store.ListConnections(r.Context())
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
+}
+
+func (s *Server) createConnection(w http.ResponseWriter, r *http.Request) {
+	var in store.ConnectionInput
+	if err := decode(w, r, &in); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	c, err := s.store.CreateConnection(r.Context(), in)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, c)
+}
+
+func (s *Server) updateConnection(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	var in store.ConnectionInput
+	if err := decode(w, r, &in); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	c, err := s.store.UpdateConnection(r.Context(), id, in)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	// Open sessions still use the old settings; let them reconnect.
+	go s.engine.Disconnect(id)
+	writeJSON(w, http.StatusOK, c)
+}
+
+func (s *Server) deleteConnection(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if err := s.store.DeleteConnection(r.Context(), id); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	go s.engine.Disconnect(id)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// testConnection tries the submitted settings without saving them. When the
+// form leaves the password untouched (null) for an existing connection, the
+// stored password is used.
+func (s *Server) testConnection(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		store.ConnectionInput
+		ID int64 `json:"id"`
+	}
+	if err := decode(w, r, &req); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if err := req.Validate(); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+
+	password := ""
+	switch {
+	case req.Password != nil:
+		password = *req.Password
+	case req.ID != 0:
+		var err error
+		if password, err = s.store.ConnectionPassword(r.Context(), req.ID); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	version, err := engine.Ping(ctx, target(req.ConnectionSettings, password))
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "serverVersion": version})
+}
+
+func target(c store.ConnectionSettings, password string) engine.Target {
+	return engine.Target{
+		Driver:   c.Driver,
+		Host:     c.Host,
+		Port:     c.Port,
+		Username: c.Username,
+		Password: password,
+		Database: c.Database,
+		TLS:      c.TLS,
+		ReadOnly: c.ReadOnly,
+	}
+}

@@ -1,0 +1,295 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"time"
+)
+
+// ErrBusy is returned when a tab already has a batch running.
+var ErrBusy = errors.New("a query is already running in this tab")
+
+var (
+	errCancelled = errors.New("cancelled by user")
+	errClosed    = errors.New("session closed")
+)
+
+type Status string
+
+const (
+	StatusOK        Status = "ok"
+	StatusError     Status = "error"
+	StatusCancelled Status = "cancelled"
+	StatusTimeout   Status = "timeout"
+)
+
+// Request is one batch of statements to run in a session.
+type Request struct {
+	ConnectionID int64
+	// Target is resolved only when a new connection has to be opened, so the
+	// stored password is decrypted as rarely as possible.
+	Target     func(context.Context) (Target, error)
+	Statements []string
+	RowLimit   int
+	Timeout    time.Duration // 0 = none
+}
+
+// Batch is the outcome of a Request. Statements run in order and stop at the
+// first error; Results holds everything produced before that.
+type Batch struct {
+	Status  Status   `json:"status"`
+	Results []Result `json:"results"`
+	Error   *Error   `json:"error,omitempty"`
+	// ErrorStatement is the index of the failing statement, or -1 when the
+	// connection itself could not be opened.
+	ErrorStatement int     `json:"errorStatement"`
+	DurationMs     float64 `json:"durationMs"`
+}
+
+// RowCount is the total number of rows returned across all result sets.
+func (b Batch) RowCount() int64 {
+	var n int64
+	for _, r := range b.Results {
+		n += r.RowCount
+	}
+	return n
+}
+
+// Session pins one database connection to one editor tab.
+type Session struct {
+	running sync.Mutex // held for the whole of a batch
+
+	mu     sync.Mutex // guards the fields below
+	connID int64
+	conn   conn
+	cancel context.CancelCauseFunc
+	closed bool
+}
+
+// Run executes req, reusing the session's connection when it still points at
+// the same saved connection. Database errors are reported in the Batch; the
+// returned error is only ErrBusy.
+func (s *Session) Run(ctx context.Context, req Request) (Batch, error) {
+	if !s.running.TryLock() {
+		return Batch{}, ErrBusy
+	}
+	defer s.running.Unlock()
+
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	if req.Timeout > 0 {
+		var stop context.CancelFunc
+		ctx, stop = context.WithTimeout(ctx, req.Timeout)
+		defer stop()
+	}
+	s.setCancel(cancel)
+	defer s.setCancel(nil)
+
+	start := time.Now()
+	b := Batch{Status: StatusOK, Results: []Result{}, ErrorStatement: -1}
+
+	c, err := s.acquire(ctx, req)
+	if err == nil {
+		for i, stmt := range req.Statements {
+			results, execErr := c.exec(ctx, stmt, req.RowLimit)
+			for j := range results {
+				results[j].Statement = i
+			}
+			b.Results = append(b.Results, results...)
+			// A cancelled statement may still "succeed" (MySQL's SLEEP returns 1
+			// when killed), so a done context ends the batch either way.
+			if execErr == nil {
+				execErr = context.Cause(ctx)
+			}
+			if execErr != nil {
+				err, b.ErrorStatement = execErr, i
+				break
+			}
+		}
+		if err != nil && !c.alive() {
+			s.discard(c)
+		}
+	}
+	if err != nil {
+		b.Status = statusOf(ctx)
+		b.Error = asError(err)
+	}
+	b.DurationMs = millis(time.Since(start))
+	return b, nil
+}
+
+// Cancel stops the running batch, if any.
+func (s *Session) Cancel() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cancel == nil {
+		return false
+	}
+	s.cancel(errCancelled)
+	return true
+}
+
+// reset cancels any running batch, waits for it to stop and closes the
+// connection. A final reset also makes the session refuse to reconnect.
+func (s *Session) reset(final bool) {
+	s.Cancel()
+	s.running.Lock()
+	defer s.running.Unlock()
+
+	s.mu.Lock()
+	c := s.conn
+	s.conn = nil
+	s.closed = s.closed || final
+	s.mu.Unlock()
+
+	if c != nil {
+		c.close()
+	}
+}
+
+func (s *Session) acquire(ctx context.Context, req Request) (conn, error) {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil, errClosed
+	}
+	if s.conn != nil && s.connID == req.ConnectionID && s.conn.alive() {
+		c := s.conn
+		s.mu.Unlock()
+		return c, nil
+	}
+	stale := s.conn
+	s.conn = nil
+	s.mu.Unlock()
+
+	if stale != nil {
+		stale.close()
+	}
+	target, err := req.Target(ctx)
+	if err != nil {
+		return nil, err
+	}
+	c, err := connect(ctx, target)
+	if err != nil {
+		return nil, err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		c.close()
+		return nil, errClosed
+	}
+	s.conn, s.connID = c, req.ConnectionID
+	return c, nil
+}
+
+func (s *Session) discard(c conn) {
+	s.mu.Lock()
+	if s.conn == c {
+		s.conn = nil
+	}
+	s.mu.Unlock()
+	c.close()
+}
+
+func (s *Session) setCancel(cancel context.CancelCauseFunc) {
+	s.mu.Lock()
+	s.cancel = cancel
+	s.mu.Unlock()
+}
+
+func (s *Session) connectionID() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.conn == nil {
+		return 0
+	}
+	return s.connID
+}
+
+func statusOf(ctx context.Context) Status {
+	switch {
+	case errors.Is(context.Cause(ctx), errCancelled):
+		return StatusCancelled
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return StatusTimeout
+	default:
+		return StatusError
+	}
+}
+
+func millis(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
+
+// Manager owns the sessions of all open tabs, keyed by tab id.
+type Manager struct {
+	mu       sync.Mutex
+	sessions map[int64]*Session
+}
+
+func NewManager() *Manager {
+	return &Manager{sessions: map[int64]*Session{}}
+}
+
+// Session returns the tab's session, creating it on first use.
+func (m *Manager) Session(tabID int64) *Session {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.sessions[tabID]
+	if !ok {
+		s = &Session{}
+		m.sessions[tabID] = s
+	}
+	return s
+}
+
+// Cancel stops the tab's running batch and reports whether there was one.
+func (m *Manager) Cancel(tabID int64) bool {
+	m.mu.Lock()
+	s := m.sessions[tabID]
+	m.mu.Unlock()
+	return s != nil && s.Cancel()
+}
+
+// Close drops the tab's session and its connection.
+func (m *Manager) Close(tabID int64) {
+	m.mu.Lock()
+	s := m.sessions[tabID]
+	delete(m.sessions, tabID)
+	m.mu.Unlock()
+	if s != nil {
+		s.reset(true)
+	}
+}
+
+// Disconnect closes every connection opened from a saved connection, e.g.
+// after it was edited or deleted. Tabs reconnect on their next run.
+func (m *Manager) Disconnect(connectionID int64) {
+	for _, s := range m.snapshot() {
+		if s.connectionID() == connectionID {
+			s.reset(false)
+		}
+	}
+}
+
+// CloseAll closes every session; used on shutdown.
+func (m *Manager) CloseAll() {
+	m.mu.Lock()
+	all := m.sessions
+	m.sessions = map[int64]*Session{}
+	m.mu.Unlock()
+	for _, s := range all {
+		s.reset(true)
+	}
+}
+
+func (m *Manager) snapshot() []*Session {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	list := make([]*Session, 0, len(m.sessions))
+	for _, s := range m.sessions {
+		list = append(list, s)
+	}
+	return list
+}
