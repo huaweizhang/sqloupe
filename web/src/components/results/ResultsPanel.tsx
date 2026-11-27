@@ -2,15 +2,16 @@ import CircleCheck from "lucide-solid/icons/circle-check";
 import CircleStop from "lucide-solid/icons/circle-stop";
 import CircleX from "lucide-solid/icons/circle-x";
 import Clock from "lucide-solid/icons/clock";
+import ChevronDown from "lucide-solid/icons/chevron-down";
 import Copy from "lucide-solid/icons/copy";
-import Download from "lucide-solid/icons/download";
 import { createSignal, For, Match, onCleanup, Show, Switch, type JSX } from "solid-js";
 import type { Batch, Result } from "../../api/types";
-import { downloadText, toDelimited } from "../../lib/export";
+import { downloadText, resultsToJSON, toDelimited, toJSON } from "../../lib/export";
 import { formatCount, formatDuration } from "../../lib/format";
 import { runOf, selectResult, state, type Run } from "../../state/app";
-import { toast } from "../../state/toast";
-import { IconButton, Spinner } from "../ui/Button";
+import { reportError, toast } from "../../state/toast";
+import { Spinner } from "../ui/Button";
+import { Menu, MenuGroup, MenuItem } from "../ui/Menu";
 import { ResultGrid } from "./ResultGrid";
 import styles from "./ResultsPanel.module.css";
 
@@ -79,7 +80,7 @@ function Outcome(props: { run: Run; batch: Batch; tabId: number }) {
           </Show>
         </div>
 
-        <Show when={result()?.columns && result()}>{(r) => <ExportActions result={r()} />}</Show>
+        <CopyMenu run={props.run} batch={props.batch} result={result()} />
       </header>
 
       <Switch>
@@ -137,29 +138,83 @@ function ResultMeta(props: { result: Result }) {
   );
 }
 
-function ExportActions(props: { result: Result }) {
-  const columns = () => props.result.columns!;
-  const rows = () => props.result.rows ?? [];
+function CopyMenu(props: { run: Run; batch: Batch; result: Result | undefined }) {
+  const tables = () => props.batch.results.filter((r) => r.columns);
+  const current = () => (props.result?.columns ? props.result : undefined);
 
-  const copy = async () => {
-    await navigator.clipboard.writeText(toDelimited(columns(), rows(), "\t"));
-    toast(`已复制 ${formatCount(rows().length)} 行`, "success");
+  const copy = async (text: string, message: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(message, "success");
+    } catch (e) {
+      reportError(e);
+    }
   };
+
+  const copyCurrent = (format: "json" | "tsv") => {
+    const r = current()!;
+    const rows = r.rows ?? [];
+    const text = format === "json" ? toJSON(r.columns!, rows) : toDelimited(r.columns!, rows, "\t");
+    copy(text, `已复制 ${describeRows(r)}`);
+  };
+
   const exportCsv = () => {
+    const r = current()!;
     // A BOM makes Excel read the file as UTF-8.
-    downloadText(`result-${Date.now()}.csv`, "﻿" + toDelimited(columns(), rows(), ","), "text/csv");
+    downloadText(`result-${Date.now()}.csv`, "\ufeff" + toDelimited(r.columns!, r.rows ?? [], ","), "text/csv");
+  };
+
+  const copyAll = () => {
+    const sets = tables();
+    const text = resultsToJSON(
+      sets.map((r) => ({
+        statement: props.run.statements[r.statement]?.text ?? "",
+        columns: r.columns!,
+        rows: r.rows ?? [],
+      })),
+    );
+    const note = sets.some((r) => r.truncated) ? "，其中被截断的结果只含已加载的行" : "";
+    copy(text, `已复制 ${sets.length} 个结果${note}`);
   };
 
   return (
-    <div class={styles.actions}>
-      <IconButton title="复制为表格（TSV）" onClick={copy}>
-        <Copy />
-      </IconButton>
-      <IconButton title="导出 CSV" onClick={exportCsv}>
-        <Download />
-      </IconButton>
-    </div>
+    <Show when={tables().length > 0}>
+      <div class={styles.actions}>
+        <Menu
+          label="复制结果"
+          trigger={
+            <>
+              <Copy /> 复制 <ChevronDown />
+            </>
+          }
+        >
+          <Show when={current()}>
+            <MenuGroup label="当前结果">
+              <MenuItem onSelect={() => copyCurrent("json")}>复制为 JSON</MenuItem>
+              <MenuItem hint="可粘贴到表格软件" onSelect={() => copyCurrent("tsv")}>
+                复制为 TSV
+              </MenuItem>
+              <MenuItem onSelect={exportCsv}>导出 CSV 文件</MenuItem>
+            </MenuGroup>
+          </Show>
+          <Show when={tables().length > 1 || !current()}>
+            <MenuGroup label={`全部结果（${tables().length} 个）`}>
+              <MenuItem hint="附带各自的 SQL" onSelect={copyAll}>
+                复制全部为 JSON
+              </MenuItem>
+            </MenuGroup>
+          </Show>
+        </Menu>
+      </div>
+    </Show>
   );
+}
+
+function describeRows(r: Result) {
+  const loaded = r.rows?.length ?? 0;
+  return r.truncated
+    ? `前 ${formatCount(loaded)} 行（共 ${formatCount(r.rowCount)} 行，其余未加载）`
+    : `${formatCount(loaded)} 行`;
 }
 
 function CommandSummary(props: { result: Result }) {
@@ -196,7 +251,7 @@ function ErrorDetails(props: { run: Run; batch: Batch }) {
             tone="danger"
             icon={<CircleX />}
             title={
-              props.batch.errorStatement < 0 ? "无法连接数据库" : `第 ${props.batch.errorStatement + 1} 条语句执行出错`
+              props.batch.errorStatement < 0 ? "未能开始执行" : `第 ${props.batch.errorStatement + 1} 条语句执行出错`
             }
             code={error().code}
           >
@@ -255,6 +310,8 @@ function Empty() {
         <dd>
           选中后 <kbd>⌘</kbd> <kbd>↵</kbd>
         </dd>
+        <dt>打开 SQL 文件</dt>
+        <dd>拖到编辑器</dd>
       </dl>
     </div>
   );

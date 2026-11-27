@@ -1,13 +1,22 @@
+import ChevronRight from "lucide-solid/icons/chevron-right";
 import Lock from "lucide-solid/icons/lock";
 import Pencil from "lucide-solid/icons/pencil";
 import Plus from "lucide-solid/icons/plus";
-import { For, Show } from "solid-js";
+import RefreshCw from "lucide-solid/icons/refresh-cw";
+import { createSignal, For, Show } from "solid-js";
 import type { Connection } from "../../api/types";
 import { driverLabel } from "../../lib/format";
-import { activeTab, setTabConnection, state } from "../../state/app";
-import { editor, setEditingConnection } from "../../state/ui";
+import { selectConnection, state } from "../../state/app";
+import { catalogOf, loadCatalog } from "../../state/catalog";
+import { reportError } from "../../state/toast";
+import { setEditingConnection } from "../../state/ui";
 import { Button, IconButton } from "../ui/Button";
+import { SchemaTree } from "./SchemaTree";
 import styles from "./Sidebar.module.css";
+
+// Only the selected connection shows its structure; clicking it again folds it.
+// Keyed by id, so a connection selected any other way starts unfolded.
+const [foldedId, setFoldedId] = createSignal<number>();
 
 export function ConnectionList() {
   return (
@@ -30,7 +39,7 @@ export function ConnectionList() {
           </div>
         }
       >
-        <ul class={styles.list}>
+        <ul class={styles.list} aria-label="连接">
           <For each={state.connections}>{(c) => <ConnectionItem connection={c} />}</For>
         </ul>
       </Show>
@@ -38,29 +47,42 @@ export function ConnectionList() {
   );
 }
 
+/** Selecting a connection opens its query tabs and unfolds its structure below it. */
 function ConnectionItem(props: { connection: Connection }) {
-  const active = () => activeTab()?.connectionId === props.connection.id;
+  const selected = () => state.selectedConnectionId === props.connection.id;
+  const expanded = () => selected() && foldedId() !== props.connection.id;
+  const loading = () => !!catalogOf(props.connection.id)?.loading;
   const address = () => {
     const c = props.connection;
     return `${c.host}:${c.port}${c.database ? ` / ${c.database}` : ""}`;
   };
-  const use = () => {
-    const tab = activeTab();
-    if (tab) setTabConnection(tab.id, props.connection.id);
-    editor()?.focus();
+  const activate = () => {
+    if (selected()) {
+      setFoldedId(expanded() ? props.connection.id : undefined);
+      return;
+    }
+    setFoldedId(undefined);
+    selectConnection(props.connection.id).catch(reportError);
   };
 
   return (
     <li>
       <div
-        role="button"
-        tabIndex={0}
         class={styles.item}
-        classList={{ [styles.itemActive]: active() }}
-        onClick={use}
-        onKeyDown={(e) => e.key === "Enter" && use()}
-        title="在当前标签页使用此连接"
+        classList={{ [styles.selected]: selected() }}
+        role="button"
+        aria-current={selected()}
+        aria-expanded={expanded()}
+        tabIndex={0}
+        onClick={activate}
+        onKeyDown={(e) => {
+          if ((e.key === "Enter" || e.key === " ") && e.target === e.currentTarget) {
+            e.preventDefault();
+            activate();
+          }
+        }}
       >
+        <ChevronRight class={styles.chevron} classList={{ [styles.open]: expanded() }} />
         <span class={styles.dot} style={{ background: props.connection.color || "var(--text-faint)" }} />
         <div class={styles.itemText}>
           <div class={styles.itemName}>
@@ -73,17 +95,24 @@ function ConnectionItem(props: { connection: Connection }) {
             {driverLabel[props.connection.driver]} · {address()}
           </div>
         </div>
-        <IconButton
-          title="编辑连接"
-          class={styles.itemAction}
-          onClick={(e) => {
-            e.stopPropagation();
-            setEditingConnection(props.connection);
-          }}
-        >
-          <Pencil />
-        </IconButton>
+        <span class={styles.itemActions} onClick={(e) => e.stopPropagation()}>
+          <Show when={expanded()}>
+            <IconButton
+              title="刷新结构"
+              class={loading() ? styles.spinning : ""}
+              onClick={() => loadCatalog(props.connection.id)}
+            >
+              <RefreshCw />
+            </IconButton>
+          </Show>
+          <IconButton title="编辑连接" onClick={() => setEditingConnection(props.connection)}>
+            <Pencil />
+          </IconButton>
+        </span>
       </div>
+      <Show when={expanded()}>
+        <SchemaTree connection={props.connection} />
+      </Show>
     </li>
   );
 }

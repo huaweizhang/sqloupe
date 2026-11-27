@@ -1,12 +1,12 @@
 import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
-import { MySQL, PostgreSQL, sql } from "@codemirror/lang-sql";
 import { bracketMatching, indentOnInput } from "@codemirror/language";
 import { setDiagnostics, type Diagnostic } from "@codemirror/lint";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
 import { Compartment, EditorState, Prec } from "@codemirror/state";
 import {
   drawSelection,
+  dropCursor,
   EditorView,
   highlightActiveLine,
   highlightActiveLineGutter,
@@ -14,21 +14,36 @@ import {
   lineNumbers,
   placeholder,
 } from "@codemirror/view";
-import { createEffect, on, onCleanup, onMount } from "solid-js";
-import type { Driver } from "../../api/types";
-import { codePointToIndex, splitSql, statementAt, type Statement } from "../../lib/split-sql";
-import { runOf, setTabContent, state, type Run } from "../../state/app";
+import { createEffect, createSignal, on, onCleanup, onMount } from "solid-js";
+import type { Catalog, Driver } from "../../api/types";
+import {
+  codePointToIndex,
+  delimiterAt,
+  offsetStatement,
+  splitSql,
+  statementAt,
+  statementSource,
+  withDelimiter,
+  type Script,
+} from "../../lib/split-sql";
+import { baseName, formatSize, MAX_TEXT_FILE_BYTES, readTextFile } from "../../lib/text-file";
+import { hasDefaultTitle, renameTab, runOf, setTabContent, state, type Run } from "../../state/app";
+import { reportError } from "../../state/toast";
 import { setEditor } from "../../state/ui";
+import { sqlLanguage } from "./language";
 import { editorTheme } from "./theme";
 import styles from "./SqlEditor.module.css";
 
 interface SqlEditorProps {
   tabId: number;
   driver: Driver;
+  /** Tables and columns to autocomplete, once loaded. */
+  catalog?: Catalog;
+  /** The schema whose tables complete without a prefix: the tab's choice, else the server's default. */
+  defaultSchema?: string;
   onRun: (scope: "current" | "all") => void;
 }
 
-const dialects = { postgres: PostgreSQL, mysql: MySQL };
 const language = new Compartment();
 
 // One EditorState per tab, so undo history and selection survive tab switches.
@@ -40,6 +55,7 @@ export function SqlEditor(props: SqlEditorProps) {
   let host!: HTMLDivElement;
   let view: EditorView;
   let shownTab = props.tabId;
+  const [dropping, setDropping] = createSignal(false);
 
   const newState = (tabId: number) =>
     EditorState.create({
@@ -49,6 +65,7 @@ export function SqlEditor(props: SqlEditorProps) {
         highlightActiveLineGutter(),
         history(),
         drawSelection(),
+        dropCursor(),
         indentOnInput(),
         bracketMatching(),
         closeBrackets(),
@@ -56,7 +73,7 @@ export function SqlEditor(props: SqlEditorProps) {
         highlightActiveLine(),
         highlightSelectionMatches(),
         placeholder("输入 SQL…    ⌘↵ 运行当前语句   ⇧⌘↵ 运行全部"),
-        language.of(sql({ dialect: dialects[props.driver] })),
+        language.of(sqlLanguage(props.driver, props.catalog, props.defaultSchema)),
         Prec.highest(
           keymap.of([
             { key: "Mod-Enter", run: () => (props.onRun("current"), true) },
@@ -71,6 +88,15 @@ export function SqlEditor(props: SqlEditorProps) {
           ...completionKeymap,
           indentWithTab,
         ]),
+        // Ahead of CodeMirror's own file drop, which reads only UTF-8 and
+        // drops binary files silently.
+        EditorView.domEventHandlers({
+          drop: (event) => {
+            if (!hasFiles(event)) return false;
+            void insertFiles(event);
+            return true;
+          },
+        }),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) setTabContent(shownTab, update.state.doc.toString());
         }),
@@ -78,34 +104,86 @@ export function SqlEditor(props: SqlEditorProps) {
       ],
     });
 
-  const statements = (scope: "current" | "all"): Statement[] => {
+  const script = (scope: "current" | "all"): Script => {
     const doc = view.state.doc.toString();
-    const selection = view.state.selection.main;
-    if (scope === "current" && !selection.empty) {
-      const offset = selection.from;
-      return splitSql(doc.slice(selection.from, selection.to), props.driver).map((s) => ({
-        text: s.text,
-        from: s.from + offset,
-        to: s.to + offset,
-      }));
+    const { from, to, head, empty } = view.state.selection.main;
+    // A piece of the document may sit under a DELIMITER set above it; history
+    // then records that DELIMITER line too, so that the entry replays.
+    if (scope === "current" && !empty) {
+      const delimiter = delimiterAt(doc, from, props.driver);
+      const selected = doc.slice(from, to);
+      const statements = splitSql(selected, props.driver, delimiter).map((s) => offsetStatement(s, from));
+      return { statements, source: withDelimiter(selected.trim(), delimiter) };
     }
     const all = splitSql(doc, props.driver);
-    if (scope === "all") return all;
-    const current = statementAt(all, selection.head);
-    return current ? [current] : [];
+    if (scope === "all") return { statements: all, source: doc.trim() };
+    const current = statementAt(all, head);
+    if (!current) return { statements: [], source: "" };
+    const delimiter = delimiterAt(doc, current.source.from, props.driver);
+    return { statements: [current], source: withDelimiter(statementSource(doc, current), delimiter) };
+  };
+
+  /** Inserts dropped files where they were dropped, and selects them. */
+  const insertFiles = async (event: DragEvent) => {
+    setDropping(false);
+    const files = [...event.dataTransfer!.files];
+    const tabId = shownTab;
+    const total = files.reduce((sum, f) => sum + f.size, 0);
+    if (total > MAX_TEXT_FILE_BYTES) {
+      reportError(`文件太大（${formatSize(total)}），最多 ${formatSize(MAX_TEXT_FILE_BYTES)}`);
+      return;
+    }
+    let texts: string[];
+    try {
+      texts = await Promise.all(files.map(readTextFile));
+    } catch (e) {
+      reportError(e);
+      return;
+    }
+    if (shownTab !== tabId) return; // the user moved on to another tab meanwhile
+
+    const wasEmpty = view.state.doc.length === 0;
+    const pos = Math.min(view.posAtCoords({ x: event.clientX, y: event.clientY }, false), view.state.doc.length);
+    const insert = texts.map((t) => (t.endsWith("\n") ? t : `${t}\n`)).join(files.length > 1 ? "\n" : "");
+    // Decoding GBK grows it, and the tab may hold text already.
+    const size = utf8Length(view.state.doc.toString()) + utf8Length(insert);
+    if (size > MAX_TEXT_FILE_BYTES) {
+      reportError(`拖入后编辑器内容会达到 ${formatSize(size)}，最多 ${formatSize(MAX_TEXT_FILE_BYTES)}`);
+      return;
+    }
+    view.dispatch({
+      changes: { from: pos, insert },
+      selection: { anchor: pos, head: pos + insert.length },
+      userEvent: "input.drop",
+      scrollIntoView: true,
+    });
+    view.focus();
+
+    const tab = state.tabs.find((t) => t.id === tabId);
+    if (wasEmpty && files.length === 1 && tab && hasDefaultTitle(tab)) renameTab(tabId, baseName(files[0].name));
   };
 
   onMount(() => {
     view = new EditorView({ state: tabStates.get(props.tabId) ?? newState(props.tabId), parent: host });
-    setEditor({
-      statements,
-      insert: (text) => {
-        const { from, to } = view.state.selection.main;
-        view.dispatch({ changes: { from, to, insert: text }, selection: { anchor: from + text.length } });
-        view.focus();
-      },
-      focus: () => view.focus(),
+
+    // The gutter and padding are outside CodeMirror's content element, which
+    // handles drops itself; accept files anywhere over the editor.
+    host.addEventListener("dragover", (event) => {
+      if (!hasFiles(event)) return;
+      event.preventDefault();
+      event.dataTransfer!.dropEffect = "copy";
+      setDropping(true);
     });
+    host.addEventListener("dragleave", (event) => {
+      if (!host.contains(event.relatedTarget as Node | null)) setDropping(false);
+    });
+    host.addEventListener("drop", (event) => {
+      setDropping(false);
+      if (!hasFiles(event) || event.defaultPrevented) return;
+      event.preventDefault();
+      void insertFiles(event);
+    });
+    setEditor({ script });
     view.focus();
   });
 
@@ -124,7 +202,9 @@ export function SqlEditor(props: SqlEditorProps) {
         shownTab = tabId;
         view.setState(tabStates.get(tabId) ?? newState(tabId));
         // A saved state may predate a change of the tab's connection type.
-        view.dispatch({ effects: language.reconfigure(sql({ dialect: dialects[props.driver] })) });
+        view.dispatch({
+          effects: language.reconfigure(sqlLanguage(props.driver, props.catalog, props.defaultSchema)),
+        });
         view.focus();
       },
       { defer: true },
@@ -133,8 +213,9 @@ export function SqlEditor(props: SqlEditorProps) {
 
   createEffect(
     on(
-      () => props.driver,
-      (driver) => view.dispatch({ effects: language.reconfigure(sql({ dialect: dialects[driver] })) }),
+      [() => props.driver, () => props.catalog, () => props.defaultSchema],
+      ([driver, catalog, defaultSchema]) =>
+        view.dispatch({ effects: language.reconfigure(sqlLanguage(driver, catalog, defaultSchema)) }),
       { defer: true },
     ),
   );
@@ -153,8 +234,12 @@ export function SqlEditor(props: SqlEditorProps) {
     view.dispatch(setDiagnostics(view.state, errorDiagnostics(run, view.state.doc.length)));
   });
 
-  return <div ref={host} class={styles.editor} />;
+  return <div ref={host} class={styles.editor} classList={{ [styles.dropping]: dropping() }} />;
 }
+
+const utf8Length = (text: string) => new TextEncoder().encode(text).length;
+
+const hasFiles = (event: DragEvent) => !!event.dataTransfer?.types.includes("Files");
 
 function errorDiagnostics(run: Run, docLength: number): Diagnostic[] {
   const error = run.batch?.error;

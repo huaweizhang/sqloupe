@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -26,6 +27,8 @@ type mysqlConn struct {
 	c      *client.Conn
 	target Target
 	broken atomic.Bool // set from the kill goroutine too
+	// databaseSet records that useDatabase left the connection's default.
+	databaseSet bool
 }
 
 func connectMySQL(ctx context.Context, t Target) (conn, error) {
@@ -65,6 +68,22 @@ func dialMySQLWith(ctx context.Context, t Target, tlsMode string) (*client.Conn,
 		return c.SetCapability(mysql.CLIENT_MULTI_RESULTS)
 	}
 	return client.ConnectWithContext(ctx, addr, t.Username, t.Password, t.Database, connectTimeout, configure)
+}
+
+// useDatabase sends COM_INIT_DB, the protocol's form of USE. MySQL cannot
+// deselect a database, so "" returns to the connection's own one, if it has one.
+func (m *mysqlConn) useDatabase(ctx context.Context, name string) error {
+	if name == "" {
+		if !m.databaseSet || m.target.Database == "" {
+			return nil
+		}
+		name = m.target.Database
+	}
+	if err := m.c.UseDB(name); err != nil {
+		return m.fail(err)
+	}
+	m.databaseSet = name != m.target.Database
+	return nil
 }
 
 func (m *mysqlConn) exec(ctx context.Context, sql string, rowLimit int) ([]Result, error) {
@@ -149,10 +168,14 @@ func finishMySQLResult(res *Result, r *mysql.Result, sql string, start time.Time
 
 // mysqlCommand builds a PostgreSQL-style command tag ("UPDATE 3", "CREATE"),
 // which MySQL does not send.
+// The first keyword, also inside an executable comment as mysqldump writes
+// them: /*!50003 CREATE*/ /*!50003 TRIGGER …
+var commandVerb = regexp.MustCompile(`^[\s(]*(?:/\*!\d*\s*)?([A-Za-z]+)`)
+
 func mysqlCommand(sql string, affected int64) string {
 	verb := "OK"
-	if fields := strings.Fields(sql); len(fields) > 0 {
-		verb = strings.ToUpper(strings.TrimRight(fields[0], "(;"))
+	if m := commandVerb.FindStringSubmatch(sql); m != nil {
+		verb = strings.ToUpper(m[1])
 	}
 	switch verb {
 	case "INSERT", "REPLACE", "UPDATE", "DELETE":

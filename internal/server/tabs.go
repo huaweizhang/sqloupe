@@ -21,15 +21,12 @@ func (s *Server) listTabs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) createTab(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Title        string `json:"title"`
-		ConnectionID *int64 `json:"connectionId"`
-	}
+	var req store.NewTab
 	if err := decode(w, r, &req); err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	tab, err := s.store.CreateTab(r.Context(), req.Title, req.ConnectionID)
+	tab, err := s.store.CreateTab(r.Context(), req)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -70,8 +67,9 @@ func (s *Server) deleteTab(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// runTab executes statements in the tab's session. Statements are split by
-// the client, which also knows where each one sits in the editor.
+// runTab executes statements in the tab's session, on the tab's connection.
+// Statements are split by the client, which also knows where each one sits in
+// the editor.
 func (s *Server) runTab(w http.ResponseWriter, r *http.Request) {
 	tabID, err := pathID(r)
 	if err != nil {
@@ -79,8 +77,12 @@ func (s *Server) runTab(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		ConnectionID int64    `json:"connectionId"`
-		Statements   []string `json:"statements"`
+		Statements []string `json:"statements"`
+		// Source is the script as written, comments included; history records it.
+		Source string `json:"source"`
+		// Database is the tab's selection, sent along because the request to
+		// save it may still be in flight.
+		Database string `json:"database"`
 	}
 	if err := decode(w, r, &req); err != nil {
 		s.fail(w, r, err)
@@ -92,7 +94,12 @@ func (s *Server) runTab(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
-	conn, err := s.store.GetConnection(ctx, req.ConnectionID)
+	tab, err := s.store.GetTab(ctx, tabID)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	conn, err := s.store.GetConnection(ctx, tab.ConnectionID)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -110,6 +117,7 @@ func (s *Server) runTab(w http.ResponseWriter, r *http.Request) {
 			password, err := s.store.ConnectionPassword(ctx, conn.ID)
 			return target(conn.ConnectionSettings, password), err
 		},
+		Database:   req.Database,
 		Statements: req.Statements,
 		RowLimit:   settings.RowLimit,
 		Timeout:    time.Duration(settings.TimeoutSeconds) * time.Second,
@@ -119,7 +127,7 @@ func (s *Server) runTab(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.record(ctx, conn, req.Statements, batch, started)
+	s.record(ctx, conn, historyText(req.Source, req.Statements), batch, started)
 	writeJSON(w, http.StatusOK, batch)
 }
 
@@ -134,11 +142,11 @@ func (s *Server) cancelTab(w http.ResponseWriter, r *http.Request) {
 
 // record adds the batch to the history. Failing to do so must not fail the
 // query the user is waiting for, so it is only logged.
-func (s *Server) record(ctx context.Context, conn store.Connection, stmts []string, b engine.Batch, started time.Time) {
+func (s *Server) record(ctx context.Context, conn store.Connection, sql string, b engine.Batch, started time.Time) {
 	entry := store.HistoryEntry{
 		ConnectionID:   &conn.ID,
 		ConnectionName: conn.Name,
-		SQL:            strings.Join(stmts, ";\n"),
+		SQL:            sql,
 		Status:         string(b.Status),
 		RowCount:       b.RowCount(),
 		DurationMs:     b.DurationMs,
@@ -150,4 +158,13 @@ func (s *Server) record(ctx context.Context, conn store.Connection, stmts []stri
 	if err := s.store.AddHistory(context.WithoutCancel(ctx), entry); err != nil {
 		s.log.Error("record history", "err", err)
 	}
+}
+
+// historyText is what history shows for a run: the script as written, or the
+// executed statements when a client does not send it.
+func historyText(source string, stmts []string) string {
+	if strings.TrimSpace(source) != "" {
+		return source
+	}
+	return strings.Join(stmts, ";\n")
 }

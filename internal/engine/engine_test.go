@@ -8,6 +8,7 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"net/url"
 	"os"
 	"strconv"
@@ -26,6 +27,8 @@ type dialect struct {
 	createTemp string
 	// counts statements started by sleep that are still running on the server
 	runningSleeps string
+	// a schema (PostgreSQL) or database (MySQL), and how to leave it by hand
+	createSchema, dropSchema, leaveSchema string
 }
 
 var dialects = map[string]dialect{
@@ -39,6 +42,9 @@ var dialects = map[string]dialect{
 			"2024-02-29 13:45:00+00", `\xdeadbeef`, `{"a": [1, 2]}`, nil, ""),
 		createTemp:    "CREATE TEMP TABLE t (id int)",
 		runningSleeps: "SELECT count(*) FROM pg_stat_activity WHERE state = 'active' AND query LIKE 'SELECT pg_sleep%'",
+		createSchema:  "CREATE SCHEMA IF NOT EXISTS ",
+		dropSchema:    "DROP SCHEMA IF EXISTS %s CASCADE",
+		leaveSchema:   "SET search_path TO public",
 	},
 	"mysql": {
 		env:    "DBWEB_TEST_MYSQL",
@@ -50,6 +56,9 @@ var dialects = map[string]dialect{
 			"2024-02-29 13:45:00", "0xdeadbeef", `{"a": [1, 2]}`, nil, ""),
 		createTemp:    "CREATE TEMPORARY TABLE t (id int)",
 		runningSleeps: "SELECT count(*) FROM information_schema.processlist WHERE info LIKE 'SELECT SLEEP%'",
+		createSchema:  "CREATE DATABASE IF NOT EXISTS ",
+		dropSchema:    "DROP DATABASE IF EXISTS %s",
+		leaveSchema:   "USE test",
 	},
 }
 
@@ -184,6 +193,7 @@ type runner struct {
 	session  *Session
 	rowLimit int
 	timeout  time.Duration
+	database string
 }
 
 func (r *runner) run(stmts ...string) Batch {
@@ -191,6 +201,7 @@ func (r *runner) run(stmts ...string) Batch {
 	b, err := r.session.Run(context.Background(), Request{
 		ConnectionID: 1,
 		Target:       func(context.Context) (Target, error) { return r.target, nil },
+		Database:     r.database,
 		Statements:   stmts,
 		RowLimit:     r.rowLimit,
 		Timeout:      r.timeout,
@@ -260,11 +271,14 @@ func show(s *string) string {
 
 func TestMySQLCommand(t *testing.T) {
 	cases := map[string]string{
-		"update t set a = 1":      "UPDATE 3",
-		"  insert into t values ": "INSERT 3",
-		"create table t (id int)": "CREATE",
-		"set @x = 1":              "SET",
-		"":                        "OK",
+		"update t set a = 1":                   "UPDATE 3",
+		"  insert into t values ":              "INSERT 3",
+		"create table t (id int)":              "CREATE",
+		"set @x = 1":                           "SET",
+		"(select 1)":                           "SELECT",
+		"/*!50003 CREATE*/ /*!50003 TRIGGER t": "CREATE",
+		"/*!40101 SET NAMES utf8 */":           "SET",
+		"":                                     "OK",
 	}
 	for sql, want := range cases {
 		if got := mysqlCommand(sql, 3); got != want {
@@ -297,4 +311,126 @@ func TestMySQLCallReturnsEveryResultSet(t *testing.T) {
 			t.Fatalf("statement after CALL returned %+v", res)
 		}
 	})
+}
+
+func TestGroupCatalog(t *testing.T) {
+	row := func(v ...string) []*string { return strs(anySlice(v)...) }
+	schemas := groupCatalog([][]*string{
+		row("public", "orders", "table", "id", "bigint", "t", "t"),
+		row("public", "orders", "table", "note", "text", "f", "f"),
+		row("public", "v_orders", "view", "id", "bigint", "f", "f"),
+		row("sales", "items", "table", "sku", "varchar(32)", "1", "0"),
+	})
+	if len(schemas) != 2 || len(schemas[0].Tables) != 2 || len(schemas[0].Tables[0].Columns) != 2 {
+		t.Fatalf("schemas = %+v", schemas)
+	}
+	id := schemas[0].Tables[0].Columns[0]
+	if !id.NotNull || !id.PrimaryKey || schemas[0].Tables[1].Kind != "view" || !schemas[1].Tables[0].Columns[0].NotNull {
+		t.Fatalf("flags lost: %+v", schemas)
+	}
+}
+
+func TestUseDatabase(t *testing.T) {
+	forEachDriver(t, func(t *testing.T, d dialect, r *runner) {
+		r.ok(fmt.Sprintf(d.dropSchema, "dbweb_use"), d.createSchema+"dbweb_use",
+			"CREATE TABLE dbweb_use.dbweb_u (x int)", "INSERT INTO dbweb_use.dbweb_u VALUES (7)")
+		t.Cleanup(func() { r.database = ""; r.run(fmt.Sprintf(d.dropSchema, "dbweb_use")) })
+		value := func(b Batch) string { return *b.Results[len(b.Results)-1].Rows[0][0] }
+
+		r.database = "dbweb_use"
+		if got := value(r.ok("SELECT x FROM dbweb_u")); got != "7" {
+			t.Fatalf("x = %s", got)
+		}
+		// A switch left behind by the script itself is undone on the next run.
+		r.ok(d.leaveSchema)
+		r.ok("SELECT x FROM dbweb_u")
+
+		// A failed transaction must still accept ROLLBACK.
+		if b := r.run("BEGIN", "SELECT * FROM dbweb_no_such_table"); b.Status != StatusError || b.ErrorStatement != 1 {
+			t.Fatalf("missing table = %s %+v", b.Status, b.Error)
+		}
+		r.ok("ROLLBACK")
+		r.ok("SELECT x FROM dbweb_u")
+
+		// Back to the default, where the table is not visible unqualified.
+		r.database = ""
+		if b := r.run("SELECT x FROM dbweb_u"); b.Status != StatusError {
+			t.Fatalf("unqualified table found after leaving the schema: %+v", b)
+		}
+
+		if d.env == "DBWEB_TEST_MYSQL" {
+			r.database = "dbweb_missing"
+			b := r.run("SELECT 1")
+			if b.Status != StatusError || b.ErrorStatement != -1 || !strings.Contains(b.Error.Message, "dbweb_missing") {
+				t.Fatalf("missing database: %s %d %+v", b.Status, b.ErrorStatement, b.Error)
+			}
+		}
+	})
+}
+
+func TestLoadCatalog(t *testing.T) {
+	forEachDriver(t, func(t *testing.T, d dialect, r *runner) {
+		r.ok("DROP VIEW IF EXISTS dbweb_cat_v", "DROP TABLE IF EXISTS dbweb_cat",
+			"CREATE TABLE dbweb_cat (id int PRIMARY KEY, name varchar(20) NOT NULL, note text)",
+			"CREATE VIEW dbweb_cat_v AS SELECT id FROM dbweb_cat",
+			fmt.Sprintf(d.dropSchema, "dbweb_empty"), d.createSchema+"dbweb_empty")
+		t.Cleanup(func() {
+			r.run("DROP VIEW IF EXISTS dbweb_cat_v", "DROP TABLE IF EXISTS dbweb_cat", fmt.Sprintf(d.dropSchema, "dbweb_empty"))
+		})
+
+		cat, err := LoadCatalog(context.Background(), r.target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cat.DefaultSchema == "" {
+			t.Error("no default schema")
+		}
+		tables := map[string]Table{}
+		for _, s := range cat.Schemas {
+			if s.Name == cat.DefaultSchema {
+				for _, tb := range s.Tables {
+					tables[tb.Name] = tb
+				}
+			}
+		}
+		tb, v := tables["dbweb_cat"], tables["dbweb_cat_v"]
+		if tb.Kind != "table" || v.Kind != "view" || len(tb.Columns) != 3 {
+			t.Fatalf("catalog for %q: table=%+v view=%+v", cat.DefaultSchema, tb, v)
+		}
+		if c := tb.Columns[0]; c.Name != "id" || !c.PrimaryKey || !c.NotNull {
+			t.Errorf("id column = %+v", c)
+		}
+		if c := tb.Columns[1]; !c.NotNull || c.PrimaryKey || !strings.Contains(c.Type, "20") {
+			t.Errorf("name column = %+v", c)
+		}
+		if c := tb.Columns[2]; c.NotNull {
+			t.Errorf("note column = %+v", c)
+		}
+		empty := false
+		for _, s := range cat.Schemas {
+			empty = empty || (s.Name == "dbweb_empty" && len(s.Tables) == 0)
+		}
+		if !empty {
+			t.Error("a schema without tables is missing from the catalog")
+		}
+	})
+}
+
+func TestWithEmptySchemas(t *testing.T) {
+	got := withEmptySchemas([]string{"a", "b", "c"}, []Schema{{Name: "c", Tables: []Table{{Name: "t"}}}, {Name: "z"}})
+	names := []string{}
+	for _, s := range got {
+		names = append(names, fmt.Sprintf("%s:%d", s.Name, len(s.Tables)))
+	}
+	if strings.Join(names, " ") != "a:0 b:0 c:1 z:0" {
+		t.Fatalf("schemas = %v", names)
+	}
+}
+
+func anySlice(v []string) []any {
+	out := make([]any, len(v))
+	for i, s := range v {
+		out[i] = s
+	}
+	return out
 }

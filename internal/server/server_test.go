@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -32,7 +33,8 @@ func TestGuard(t *testing.T) {
 		{"cross origin", "127.0.0.1:4580", "https://evil.example", "", "GET", 403},
 		{"allowed dev origin", "127.0.0.1:4580", "http://localhost:5173", "", "GET", 200},
 		{"form post", "127.0.0.1:4580", "", "application/x-www-form-urlencoded", "POST", 415},
-		{"json post", "127.0.0.1:4580", "http://127.0.0.1:4580", "application/json", "POST", 201},
+		// Past the guard, the handler refuses a tab without a connection.
+		{"json post", "127.0.0.1:4580", "http://127.0.0.1:4580", "application/json", "POST", 400},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -82,6 +84,9 @@ func TestUnknownFieldsAndIDsAreRejected(t *testing.T) {
 	if rec := call(h, "DELETE", "/api/tabs/999", ""); rec.Code != 404 {
 		t.Fatalf("missing tab: %d", rec.Code)
 	}
+	if rec := call(h, "DELETE", "/api/history/999", ""); rec.Code != 404 {
+		t.Fatalf("missing history entry: %d", rec.Code)
+	}
 	if rec := call(h, "GET", "/api/nope", ""); rec.Code != 404 {
 		t.Fatalf("unknown endpoint: %d", rec.Code)
 	}
@@ -124,4 +129,61 @@ func call(h http.Handler, method, path, body string) *httptest.ResponseRecorder 
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	return rec
+}
+
+func TestRunRecordsScriptAsWritten(t *testing.T) {
+	h := newTestServer(t)
+	// Nothing listens on port 1, so the run fails fast without a database;
+	// it is still recorded in the history.
+	conn := `{"name":"down","driver":"postgres","host":"127.0.0.1","port":1,"username":"u","password":null,"database":"","tls":"disable","color":"","readOnly":false}`
+	if rec := call(h, "POST", "/api/connections", conn); rec.Code != 201 {
+		t.Fatalf("create connection: %d %s", rec.Code, rec.Body)
+	}
+	call(h, "POST", "/api/tabs", `{"title":"q","connectionId":1}`)
+
+	source := "-- 活跃用户\nselect 1; -- 尾注"
+	body, _ := json.Marshal(map[string]any{"statements": []string{"select 1"}, "source": source, "database": ""})
+	if rec := call(h, "POST", "/api/tabs/1/run", string(body)); rec.Code != 200 {
+		t.Fatalf("run: %d %s", rec.Code, rec.Body)
+	}
+	if rec := call(h, "POST", "/api/tabs/999/run", string(body)); rec.Code != 404 {
+		t.Fatalf("run in a missing tab: %d %s", rec.Code, rec.Body)
+	}
+
+	var history []store.HistoryEntry
+	json.NewDecoder(call(h, "GET", "/api/history", "").Body).Decode(&history)
+	if len(history) != 1 || history[0].SQL != source || history[0].Status != "error" {
+		t.Fatalf("history = %+v", history)
+	}
+}
+
+func TestTabsGoWithTheirConnection(t *testing.T) {
+	h := newTestServer(t)
+	conn := `{"name":"pg","driver":"postgres","host":"127.0.0.1","port":1,"username":"u","password":null,"database":"","tls":"disable","color":"","readOnly":false}`
+	call(h, "POST", "/api/connections", conn)
+	if rec := call(h, "POST", "/api/tabs", `{"title":"q","connectionId":1}`); rec.Code != 201 {
+		t.Fatalf("create tab: %d %s", rec.Code, rec.Body)
+	}
+	if rec := call(h, "POST", "/api/tabs", `{"title":"q","connectionId":2}`); rec.Code != 400 {
+		t.Fatalf("tab on a missing connection: %d %s", rec.Code, rec.Body)
+	}
+	// The connection is fixed for the tab's life; only the database can change.
+	if rec := call(h, "PATCH", "/api/tabs/1", `{"connectionId":2}`); rec.Code != 400 {
+		t.Fatalf("patch connection: %d %s", rec.Code, rec.Body)
+	}
+	if rec := call(h, "PATCH", "/api/tabs/1", `{"database":"shop"}`); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"database":"shop"`) {
+		t.Fatalf("patch database: %d %s", rec.Code, rec.Body)
+	}
+	if rec := call(h, "DELETE", "/api/connections/1", ""); rec.Code != 204 {
+		t.Fatalf("delete connection: %d %s", rec.Code, rec.Body)
+	}
+	if rec := call(h, "GET", "/api/tabs", ""); strings.TrimSpace(rec.Body.String()) != "[]" {
+		t.Fatalf("tabs after deleting their connection: %s", rec.Body)
+	}
+}
+
+func TestHistoryTextFallsBackToStatements(t *testing.T) {
+	if got := historyText("  ", []string{"select 1", "select 2"}); got != "select 1;\nselect 2" {
+		t.Fatalf("historyText = %q", got)
+	}
 }

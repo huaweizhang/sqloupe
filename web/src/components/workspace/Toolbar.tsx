@@ -1,18 +1,18 @@
 import Lock from "lucide-solid/icons/lock";
 import Play from "lucide-solid/icons/play";
-import Plus from "lucide-solid/icons/plus";
 import Square from "lucide-solid/icons/square";
-import { For, Show } from "solid-js";
+import { createMemo, For, Show } from "solid-js";
 import type { Connection, Tab } from "../../api/types";
-import { driverLabel, formatCount } from "../../lib/format";
-import { cancelRun, runOf, setTabConnection, state } from "../../state/app";
-import { setEditingConnection, setSettingsOpen } from "../../state/ui";
+import { formatCount } from "../../lib/format";
+import { cancelRun, runOf, setTabDatabase, state } from "../../state/app";
+import { catalogOf } from "../../state/catalog";
+import { setSettingsOpen } from "../../state/ui";
 import { Button } from "../ui/Button";
 import styles from "./Workspace.module.css";
 
 interface ToolbarProps {
   tab: Tab;
-  connection: Connection | undefined;
+  connection: Connection;
   onRun: (scope: "current" | "all") => void;
 }
 
@@ -21,35 +21,7 @@ export function Toolbar(props: ToolbarProps) {
 
   return (
     <div class={styles.toolbar}>
-      <Show
-        when={state.connections.length > 0}
-        fallback={
-          <Button size="sm" onClick={() => setEditingConnection(null)}>
-            <Plus /> 新建连接
-          </Button>
-        }
-      >
-        <label class={styles.picker} style={{ "--dot": props.connection?.color || "var(--text-faint)" }}>
-          <select
-            aria-label="连接"
-            value={props.tab.connectionId ?? ""}
-            onChange={(e) => setTabConnection(props.tab.id, Number(e.currentTarget.value))}
-          >
-            <Show when={!props.connection}>
-              <option value="" disabled>
-                选择连接…
-              </option>
-            </Show>
-            <For each={state.connections}>
-              {(c) => (
-                <option value={c.id}>
-                  {c.name} — {driverLabel[c.driver]}
-                </option>
-              )}
-            </For>
-          </select>
-        </label>
-      </Show>
+      <DatabasePicker tab={props.tab} connection={props.connection} />
 
       <Show when={props.connection?.readOnly}>
         <span class={styles.readOnly}>
@@ -79,5 +51,47 @@ export function Toolbar(props: ToolbarProps) {
         </Button>
       </Show>
     </div>
+  );
+}
+
+/**
+ * The database (MySQL) or schema (PostgreSQL) the tab's queries run in, so
+ * that table names need no prefix. The options are the structure view's.
+ */
+function DatabasePicker(props: { tab: Tab; connection: Connection }) {
+  const catalog = () => catalogOf(props.connection.id)?.catalog;
+  const noun = () => (props.connection.driver === "mysql" ? "数据库" : "Schema");
+  const names = createMemo(() => {
+    const list = catalog()?.schemas.map((s) => s.name) ?? [];
+    // A saved choice stays visible while the catalog loads, or after it was dropped.
+    const chosen = props.tab.database;
+    return chosen && !list.includes(chosen) ? [chosen, ...list] : list;
+  });
+  const defaultLabel = () => {
+    const name = catalog()?.defaultSchema;
+    return name ? `默认（${name}）` : props.connection.driver === "mysql" ? "未选择数据库" : "默认";
+  };
+
+  return (
+    <label class={styles.picker} style={{ "--dot": props.connection.color || "var(--text-faint)" }}>
+      <select
+        aria-label={noun()}
+        title={`查询在哪个${noun()}中执行；选定后，表名可以不写${noun()}前缀`}
+        onChange={(e) => setTabDatabase(props.tab.id, e.currentTarget.value)}
+      >
+        {/* `selected` per option, not `value` on the select: it holds however
+            the options are replaced, e.g. on switching connections. */}
+        <option value="" selected={!props.tab.database}>
+          {defaultLabel()}
+        </option>
+        <For each={names()}>
+          {(name) => (
+            <option value={name} selected={name === props.tab.database}>
+              {name}
+            </option>
+          )}
+        </For>
+      </select>
+    </label>
   );
 }

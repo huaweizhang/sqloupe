@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 )
@@ -29,7 +30,10 @@ type Request struct {
 	ConnectionID int64
 	// Target is resolved only when a new connection has to be opened, so the
 	// stored password is decrypted as rarely as possible.
-	Target     func(context.Context) (Target, error)
+	Target func(context.Context) (Target, error)
+	// Database is selected before the statements run, every time, so that it
+	// wins over a USE left behind by an earlier batch. "" = the default.
+	Database   string
 	Statements []string
 	RowLimit   int
 	Timeout    time.Duration // 0 = none
@@ -42,7 +46,8 @@ type Batch struct {
 	Results []Result `json:"results"`
 	Error   *Error   `json:"error,omitempty"`
 	// ErrorStatement is the index of the failing statement, or -1 when the
-	// connection itself could not be opened.
+	// batch failed before its first statement: connecting or selecting the
+	// database.
 	ErrorStatement int     `json:"errorStatement"`
 	DurationMs     float64 `json:"durationMs"`
 }
@@ -90,6 +95,11 @@ func (s *Session) Run(ctx context.Context, req Request) (Batch, error) {
 	b := Batch{Status: StatusOK, Results: []Result{}, ErrorStatement: -1}
 
 	c, err := s.acquire(ctx, req)
+	if err == nil {
+		if useErr := c.useDatabase(ctx, req.Database); useErr != nil {
+			err = databaseError(req.Database, useErr)
+		}
+	}
 	if err == nil {
 		for i, stmt := range req.Statements {
 			results, execErr := c.exec(ctx, stmt, req.RowLimit)
@@ -207,6 +217,18 @@ func (s *Session) connectionID() int64 {
 		return 0
 	}
 	return s.connID
+}
+
+// databaseError says which database could not be selected; "" was a return
+// to the connection's default.
+func databaseError(name string, err error) *Error {
+	e := *asError(err)
+	if name == "" {
+		e.Message = "切回默认库失败：" + e.Message
+	} else {
+		e.Message = fmt.Sprintf("切换到 %s 失败：%s", name, e.Message)
+	}
+	return &e
 }
 
 func statusOf(ctx context.Context) Status {

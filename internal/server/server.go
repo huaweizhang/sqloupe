@@ -36,6 +36,7 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("PUT /api/connections/{id}", s.updateConnection)
 	mux.HandleFunc("DELETE /api/connections/{id}", s.deleteConnection)
 	mux.HandleFunc("POST /api/connections/test", s.testConnection)
+	mux.HandleFunc("GET /api/connections/{id}/catalog", s.connectionCatalog)
 
 	mux.HandleFunc("GET /api/tabs", s.listTabs)
 	mux.HandleFunc("POST /api/tabs", s.createTab)
@@ -46,6 +47,7 @@ func New(cfg Config) http.Handler {
 
 	mux.HandleFunc("GET /api/history", s.listHistory)
 	mux.HandleFunc("DELETE /api/history", s.clearHistory)
+	mux.HandleFunc("DELETE /api/history/{id}", s.deleteHistory)
 
 	mux.HandleFunc("GET /api/settings", s.getSettings)
 	mux.HandleFunc("PUT /api/settings", s.putSettings)

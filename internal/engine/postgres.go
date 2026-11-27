@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -23,6 +24,8 @@ var pgTypes = pgtype.NewMap()
 // value as text and reports a command tag for each statement.
 type postgresConn struct {
 	pg *pgconn.PgConn
+	// searchPathSet records that useDatabase changed search_path.
+	searchPathSet bool
 }
 
 func connectPostgres(ctx context.Context, t Target) (conn, error) {
@@ -57,6 +60,34 @@ func connectPostgres(ctx context.Context, t Target) (conn, error) {
 		return nil, postgresError(err)
 	}
 	return &postgresConn{pg: pg}, nil
+}
+
+// useDatabase puts the schema first on search_path, keeping public after it
+// for the functions and types of extensions installed there.
+func (c *postgresConn) useDatabase(ctx context.Context, schema string) error {
+	// A failed transaction refuses everything but ROLLBACK; skipping here lets
+	// that ROLLBACK through, and the next batch sets the path again.
+	if c.pg.TxStatus() == 'E' {
+		return nil
+	}
+	var sql string
+	switch {
+	case schema != "":
+		sql = "SET search_path TO " + quotePostgres(schema) + ", public"
+	case c.searchPathSet:
+		sql = "RESET search_path"
+	default:
+		return nil
+	}
+	if _, err := c.pg.Exec(ctx, sql).ReadAll(); err != nil {
+		return postgresError(err)
+	}
+	c.searchPathSet = schema != ""
+	return nil
+}
+
+func quotePostgres(ident string) string {
+	return `"` + strings.ReplaceAll(ident, `"`, `""`) + `"`
 }
 
 func (c *postgresConn) exec(ctx context.Context, sql string, rowLimit int) ([]Result, error) {

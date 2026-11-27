@@ -35,20 +35,23 @@ export interface PingResult {
   error?: DbError;
 }
 
+/** An editor tab. It belongs to one connection for its whole life. */
 export interface Tab {
   id: number;
+  connectionId: number;
   title: string;
   content: string;
-  connectionId: number | null;
+  /** Selected before each run: a database (MySQL) or schema (PostgreSQL); "" = the default. */
+  database: string;
   position: number;
   updatedAt: string;
 }
 
-/** Only the fields present are changed; `connectionId: 0` clears it. */
+/** Only the fields present are changed. */
 export interface TabPatch {
   title?: string;
   content?: string;
-  connectionId?: number;
+  database?: string;
 }
 
 export type Kind = "text" | "number" | "bool" | "time" | "json" | "binary";
@@ -93,16 +96,31 @@ export interface Batch {
   durationMs: number;
 }
 
-export interface HistoryEntry {
-  id: number;
-  connectionId: number | null;
-  connectionName: string;
-  sql: string;
-  status: BatchStatus;
-  error: string;
-  rowCount: number;
-  durationMs: number;
-  startedAt: string;
+export interface TableColumn {
+  name: string;
+  type: string;
+  notNull: boolean;
+  primaryKey: boolean;
+}
+
+export interface CatalogTable {
+  name: string;
+  kind: "table" | "view";
+  columns: TableColumn[];
+}
+
+export interface CatalogSchema {
+  name: string;
+  tables: CatalogTable[];
+}
+
+/** What a connection can see: internal/engine/catalog.go */
+export interface Catalog {
+  /** Where unqualified names resolve; "" for MySQL without a selected database. */
+  defaultSchema: string;
+  schemas: CatalogSchema[];
+  /** The database has more columns than were loaded. */
+  truncated: boolean;
 }
 
 export type Theme = "system" | "light" | "dark";

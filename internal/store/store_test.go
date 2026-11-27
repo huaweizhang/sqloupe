@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
@@ -82,29 +83,44 @@ func TestCreateConnectionValidates(t *testing.T) {
 	}
 }
 
-func TestDeletingConnectionDetachesTabs(t *testing.T) {
+func TestDeletingConnectionDeletesItsTabs(t *testing.T) {
 	s, _ := openTestStore(t)
 	c, _ := s.CreateConnection(ctx, pgInput(nil))
-	tab, err := s.CreateTab(ctx, "Query 1", &c.ID)
+	other, _ := s.CreateConnection(ctx, pgInput(nil))
+	tab, err := s.CreateTab(ctx, NewTab{Title: "Query 1", ConnectionID: c.ID})
 	if err != nil {
 		t.Fatal(err)
+	}
+	kept, _ := s.CreateTab(ctx, NewTab{Title: "Query 1", ConnectionID: other.ID})
+
+	if ids, _ := s.ConnectionTabIDs(ctx, c.ID); len(ids) != 1 || ids[0] != tab.ID {
+		t.Fatalf("ConnectionTabIDs = %v", ids)
 	}
 	if err := s.DeleteConnection(ctx, c.ID); err != nil {
 		t.Fatal(err)
 	}
 	tabs, _ := s.ListTabs(ctx)
-	if len(tabs) != 1 || tabs[0].ID != tab.ID || tabs[0].ConnectionID != nil {
+	if len(tabs) != 1 || tabs[0].ID != kept.ID {
 		t.Fatalf("tabs after delete = %+v", tabs)
+	}
+}
+
+func TestTabNeedsAConnection(t *testing.T) {
+	s, _ := openTestStore(t)
+	var verr *ValidationError
+	if _, err := s.CreateTab(ctx, NewTab{Title: "Query 1", ConnectionID: 42}); !errors.As(err, &verr) {
+		t.Fatalf("err = %v, want ValidationError", err)
 	}
 }
 
 func TestTabIDsAreNotReused(t *testing.T) {
 	s, _ := openTestStore(t)
-	first, _ := s.CreateTab(ctx, "Query 1", nil)
+	c, _ := s.CreateConnection(ctx, pgInput(nil))
+	first, _ := s.CreateTab(ctx, NewTab{Title: "Query 1", ConnectionID: c.ID})
 	if err := s.DeleteTab(ctx, first.ID); err != nil {
 		t.Fatal(err)
 	}
-	second, _ := s.CreateTab(ctx, "Query 2", nil)
+	second, _ := s.CreateTab(ctx, NewTab{Title: "Query 2", ConnectionID: c.ID})
 	if second.ID == first.ID {
 		t.Fatalf("tab id %d was reused", first.ID)
 	}
@@ -112,17 +128,99 @@ func TestTabIDsAreNotReused(t *testing.T) {
 
 func TestTabPatch(t *testing.T) {
 	s, _ := openTestStore(t)
-	tab, _ := s.CreateTab(ctx, "Query 1", nil)
+	c, _ := s.CreateConnection(ctx, pgInput(nil))
+	tab, _ := s.CreateTab(ctx, NewTab{Title: "Query 1", Content: "select 0", ConnectionID: c.ID})
+	if tab.Content != "select 0" || tab.ConnectionID != c.ID || tab.Database != "" {
+		t.Fatalf("created tab = %+v", tab)
+	}
 
-	got, err := s.UpdateTab(ctx, tab.ID, TabPatch{Content: ptr("select 1")})
+	got, err := s.UpdateTab(ctx, tab.ID, TabPatch{Content: ptr("select 1"), Database: ptr("shop")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Content != "select 1" || got.Title != "Query 1" {
+	if got.Content != "select 1" || got.Database != "shop" || got.Title != "Query 1" {
 		t.Fatalf("patched tab = %+v", got)
 	}
 	if _, err := s.UpdateTab(ctx, 999, TabPatch{}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("err = %v, want ErrNotFound", err)
+	}
+}
+
+// Version 1 let tabs exist without a connection and kept them when their
+// connection was deleted; version 2 ties each tab to one connection.
+func TestMigrateTabsToConnections(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "data.db")
+	v1, err := migrations.ReadFile("migrations/001_init.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		string(v1),
+		`PRAGMA user_version = 1`,
+		`INSERT INTO connections (id, name, driver, host, port, created_at, updated_at)
+		 VALUES (7, 'pg', 'postgres', 'h', 5432, '', ''), (9, 'my', 'mysql', 'h', 3306, '', '')`,
+		`INSERT INTO tabs (id, title, content, connection_id, position, updated_at) VALUES
+		 (1, 'loose', 'select 1', NULL, 1, ''),
+		 (2, 'mine', 'select 2', 9, 2, ''),
+		 (5, 'closed', '', 9, 3, '')`,
+		`DELETE FROM tabs WHERE id = 5`, // the id counter stays at 5
+	} {
+		if _, err := raw.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw.Close()
+
+	box, _ := secret.New(bytes.Repeat([]byte{1}, 32))
+	s, err := Open(path, box)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	tabs, _ := s.ListTabs(ctx)
+	if len(tabs) != 2 || tabs[0].ConnectionID != 7 || tabs[0].Content != "select 1" ||
+		tabs[1].ConnectionID != 9 || tabs[1].Title != "mine" {
+		t.Fatalf("migrated tabs = %+v", tabs)
+	}
+	if tab, _ := s.CreateTab(ctx, NewTab{Title: "new", ConnectionID: 7}); tab.ID <= 5 {
+		t.Fatalf("new tab id %d reuses a closed tab's id", tab.ID)
+	}
+	if err := s.DeleteConnection(ctx, 9); err != nil {
+		t.Fatal(err)
+	}
+	if ids, _ := s.ConnectionTabIDs(ctx, 9); len(ids) != 0 {
+		t.Fatalf("tabs of a deleted connection = %v", ids)
+	}
+}
+
+func TestMigrateDropsTabsWithoutAnyConnection(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "data.db")
+	v1, _ := migrations.ReadFile("migrations/001_init.sql")
+	raw, _ := sql.Open("sqlite", path)
+	for _, stmt := range []string{
+		string(v1),
+		`PRAGMA user_version = 1`,
+		`INSERT INTO tabs (title, content, position, updated_at) VALUES ('loose', '', 1, '')`,
+	} {
+		if _, err := raw.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw.Close()
+
+	box, _ := secret.New(bytes.Repeat([]byte{1}, 32))
+	s, err := Open(path, box)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if tabs, _ := s.ListTabs(ctx); len(tabs) != 0 {
+		t.Fatalf("tabs = %+v", tabs)
 	}
 }
 
@@ -142,6 +240,24 @@ func TestHistoryFilterAndPaging(t *testing.T) {
 	page, _ := s.ListHistory(ctx, HistoryFilter{BeforeID: matched[0].ID, Limit: 1})
 	if len(page) != 1 || page[0].SQL != "SELECT name FROM users" {
 		t.Fatalf("page = %+v", page)
+	}
+}
+
+func TestDeleteHistoryEntry(t *testing.T) {
+	s, _ := openTestStore(t)
+	for _, q := range []string{"select 1", "select 2"} {
+		s.AddHistory(ctx, HistoryEntry{ConnectionName: "pg", SQL: q, Status: "ok", StartedAt: time.Now()})
+	}
+	list, _ := s.ListHistory(ctx, HistoryFilter{})
+	if err := s.DeleteHistory(ctx, list[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	left, _ := s.ListHistory(ctx, HistoryFilter{})
+	if len(left) != 1 || left[0].SQL != "select 1" {
+		t.Fatalf("history after delete = %+v", left)
+	}
+	if err := s.DeleteHistory(ctx, list[0].ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("deleting twice: err = %v, want ErrNotFound", err)
 	}
 }
 
@@ -204,7 +320,8 @@ func TestPathWithSpacesAndSpecialCharacters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.CreateTab(ctx, "persisted", nil); err != nil {
+	c, _ := s.CreateConnection(ctx, pgInput(nil))
+	if _, err := s.CreateTab(ctx, NewTab{Title: "persisted", ConnectionID: c.ID}); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()

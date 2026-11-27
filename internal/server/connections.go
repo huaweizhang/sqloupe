@@ -59,11 +59,21 @@ func (s *Server) deleteConnection(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	// The connection's tabs are deleted with it; so are their sessions.
+	tabs, err := s.store.ConnectionTabIDs(r.Context(), id)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	if err := s.store.DeleteConnection(r.Context(), id); err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	go s.engine.Disconnect(id)
+	go func() {
+		for _, tab := range tabs {
+			s.engine.Close(tab)
+		}
+	}()
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -104,6 +114,35 @@ func (s *Server) testConnection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "serverVersion": version})
+}
+
+// connectionCatalog returns the tables and columns the connection can see.
+func (s *Server) connectionCatalog(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	conn, err := s.store.GetConnection(r.Context(), id)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	password, err := s.store.ConnectionPassword(r.Context(), id)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+	catalog, err := engine.LoadCatalog(ctx, target(conn.ConnectionSettings, password))
+	if err != nil {
+		// A database error is the expected outcome here, not a server fault.
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, catalog)
 }
 
 func target(c store.ConnectionSettings, password string) engine.Target {

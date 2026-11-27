@@ -1,4 +1,4 @@
-import type { Batch, Connection, ConnectionInput, HistoryEntry, PingResult, Settings, Tab, TabPatch } from "./types";
+import type { Batch, Catalog, Connection, ConnectionInput, PingResult, Settings, Tab, TabPatch } from "./types";
 
 export class ApiError extends Error {
   constructor(
@@ -32,6 +32,7 @@ export const api = {
     create: (input: ConnectionInput) => request<Connection>("POST", "/api/connections", input),
     update: (id: number, input: ConnectionInput) => request<Connection>("PUT", `/api/connections/${id}`, input),
     remove: (id: number) => request<void>("DELETE", `/api/connections/${id}`),
+    catalog: (id: number) => get<Catalog>(`/api/connections/${id}/catalog`),
     /** Pass the id of a saved connection to test with its stored password. */
     test: (input: ConnectionInput, id?: number) =>
       request<PingResult>("POST", "/api/connections/test", { ...input, id }),
@@ -39,25 +40,19 @@ export const api = {
 
   tabs: {
     list: () => get<Tab[]>("/api/tabs"),
-    create: (title: string, connectionId: number | null) => request<Tab>("POST", "/api/tabs", { title, connectionId }),
+    create: (connectionId: number, title: string, content = "") =>
+      request<Tab>("POST", "/api/tabs", { connectionId, title, content }),
     /** keepalive lets a save started while the page unloads still complete. */
     update: (id: number, patch: TabPatch, keepalive = false) =>
       request<Tab>("PATCH", `/api/tabs/${id}`, patch, { keepalive }),
     remove: (id: number) => request<void>("DELETE", `/api/tabs/${id}`),
-    run: (id: number, connectionId: number, statements: string[]) =>
-      request<Batch>("POST", `/api/tabs/${id}/run`, { connectionId, statements }),
+    /**
+     * Runs on the tab's own connection, in `database` ("" = the default).
+     * `source` is the text as written (with comments), which the server records.
+     */
+    run: (id: number, statements: string[], source: string, database: string) =>
+      request<Batch>("POST", `/api/tabs/${id}/run`, { statements, source, database }),
     cancel: (id: number) => request<{ cancelled: boolean }>("POST", `/api/tabs/${id}/cancel`),
-  },
-
-  history: {
-    list: (params: { q?: string; before?: number; limit?: number }) => {
-      const query = new URLSearchParams();
-      for (const [key, value] of Object.entries(params)) {
-        if (value) query.set(key, String(value));
-      }
-      return get<HistoryEntry[]>(`/api/history?${query}`);
-    },
-    clear: () => request<void>("DELETE", "/api/history"),
   },
 
   settings: {

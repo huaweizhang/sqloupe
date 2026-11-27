@@ -87,6 +87,10 @@ func (s *Store) ListHistory(ctx context.Context, f HistoryFilter) ([]HistoryEntr
 	return list, rows.Err()
 }
 
+func (s *Store) DeleteHistory(ctx context.Context, id int64) error {
+	return checkAffected(s.db.ExecContext(ctx, `DELETE FROM history WHERE id = ?`, id))
+}
+
 func (s *Store) ClearHistory(ctx context.Context) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM history`)
 	return err

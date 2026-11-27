@@ -5,7 +5,7 @@ import { createStore } from "solid-js/store";
 import type { Connection, ConnectionInput, ConnectionSettings, Driver, PingResult, TLSMode } from "../../api/types";
 import { api } from "../../api/client";
 import { connectionColors, defaultPort, driverLabel } from "../../lib/format";
-import { activeTab, deleteConnection, saveConnection, setTabConnection } from "../../state/app";
+import { connectionTabs, deleteConnection, saveConnection } from "../../state/app";
 import { errorMessage, reportError, toast } from "../../state/toast";
 import { editingConnection, setEditingConnection } from "../../state/ui";
 import { Button, Spinner } from "../ui/Button";
@@ -89,9 +89,7 @@ function ConnectionForm(props: { connection?: Connection; onClose: () => void })
     e.preventDefault();
     setSaving(true);
     try {
-      const saved = await saveConnection(input(), editing?.id);
-      const tab = activeTab();
-      if (!editing && tab && !tab.connectionId) setTabConnection(tab.id, saved.id);
+      await saveConnection(input(), editing?.id);
       toast(editing ? "连接已更新" : "连接已保存", "success");
       props.onClose();
     } catch (err) {
@@ -99,6 +97,12 @@ function ConnectionForm(props: { connection?: Connection; onClose: () => void })
     } finally {
       setSaving(false);
     }
+  };
+
+  // Its tabs go with it, and the SQL in them.
+  const deletePrompt = () => {
+    const queries = editing ? connectionTabs(editing.id).length : 0;
+    return queries > 0 ? `连同 ${queries} 个查询一起删除？` : "确认删除？";
   };
 
   const remove = async () => {
@@ -126,7 +130,7 @@ function ConnectionForm(props: { connection?: Connection; onClose: () => void })
         <>
           <Show when={editing}>
             <Button variant="danger" onClick={remove}>
-              {confirmDelete() ? "确认删除？" : "删除"}
+              {confirmDelete() ? deletePrompt() : "删除"}
             </Button>
           </Show>
           <span class={styles.grow} />

@@ -22,6 +22,19 @@ func (s *Server) listHistory(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, list)
 }
 
+func (s *Server) deleteHistory(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if err := s.store.DeleteHistory(r.Context(), id); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s *Server) clearHistory(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.ClearHistory(r.Context()); err != nil {
 		s.fail(w, r, err)

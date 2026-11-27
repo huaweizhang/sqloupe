@@ -82,6 +82,10 @@ type conn interface {
 	// exec runs a single statement and returns its result sets (usually one).
 	// Only the first rowLimit rows of each result set are kept.
 	exec(ctx context.Context, sql string, rowLimit int) ([]Result, error)
+	// useDatabase makes unqualified names resolve in name: a database in
+	// MySQL, a schema in PostgreSQL. "" goes back to the connection's default
+	// if an earlier call changed it.
+	useDatabase(ctx context.Context, name string) error
 	serverVersion() string
 	// alive reports whether the connection can still be used after an error.
 	alive() bool

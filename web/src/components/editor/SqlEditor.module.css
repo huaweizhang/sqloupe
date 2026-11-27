@@ -3,3 +3,12 @@
   min-height: 0;
   overflow: hidden;
 }
+
+/* A file is being dragged over the editor. */
+.dropping {
+  outline: 2px dashed var(--accent);
+  outline-offset: -3px;
+}
+.dropping :global(.cm-editor) {
+  background: var(--accent-soft);
+}

@@ -2,7 +2,17 @@ import Plus from "lucide-solid/icons/plus";
 import X from "lucide-solid/icons/x";
 import { createSignal, For, Show } from "solid-js";
 import type { Tab } from "../../api/types";
-import { activateTab, closeTab, connectionById, newTab, renameTab, runOf, state } from "../../state/app";
+import {
+  activateTab,
+  activeTab,
+  closeTab,
+  connectionById,
+  connectionTabs,
+  newTab,
+  renameTab,
+  runOf,
+  state,
+} from "../../state/app";
 import { reportError } from "../../state/toast";
 import { IconButton } from "../ui/Button";
 import styles from "./TabBar.module.css";
@@ -11,7 +21,7 @@ export function TabBar() {
   return (
     <div class={styles.bar}>
       <div class={styles.tabs} role="tablist">
-        <For each={state.tabs}>{(tab) => <TabItem tab={tab} />}</For>
+        <For each={connectionTabs(state.selectedConnectionId)}>{(tab) => <TabItem tab={tab} />}</For>
       </div>
       <IconButton title="新建标签页" onClick={() => newTab().catch(reportError)}>
         <Plus />
@@ -22,7 +32,7 @@ export function TabBar() {
 
 function TabItem(props: { tab: Tab }) {
   const [editing, setEditing] = createSignal(false);
-  const active = () => state.activeTabId === props.tab.id;
+  const active = () => activeTab()?.id === props.tab.id;
   const color = () => connectionById(props.tab.connectionId)?.color || "var(--text-faint)";
   const running = () => runOf(props.tab.id)?.status === "running";
   const close = (e: MouseEvent) => {
@@ -37,23 +47,23 @@ function TabItem(props: { tab: Tab }) {
       tabIndex={0}
       class={styles.tab}
       classList={{ [styles.active]: active() }}
+      title={editing() ? undefined : `${props.tab.title}（双击或右键可重命名）`}
       onClick={() => activateTab(props.tab.id)}
       onAuxClick={(e) => e.button === 1 && close(e)}
       onDblClick={() => setEditing(true)}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        setEditing(true);
+      }}
+      onKeyDown={(e) => e.key === "F2" && setEditing(true)}
     >
       <span class={styles.dot} classList={{ [styles.pulse]: running() }} style={{ background: color() }} />
       <Show when={editing()} fallback={<span class={styles.title}>{props.tab.title}</span>}>
-        <input
-          class={styles.rename}
+        <TitleInput
           value={props.tab.title}
-          ref={(el) => queueMicrotask(() => el.select())}
-          onBlur={(e) => {
-            renameTab(props.tab.id, e.currentTarget.value);
+          onDone={(title) => {
+            if (title !== undefined) renameTab(props.tab.id, title);
             setEditing(false);
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") e.currentTarget.blur();
-            if (e.key === "Escape") setEditing(false);
           }}
         />
       </Show>
@@ -61,5 +71,31 @@ function TabItem(props: { tab: Tab }) {
         <X />
       </button>
     </div>
+  );
+}
+
+/** Inline title editor: Enter or leaving the field saves, Esc cancels (`onDone(undefined)`). */
+function TitleInput(props: { value: string; onDone: (title: string | undefined) => void }) {
+  let cancelled = false;
+  return (
+    <input
+      class={styles.rename}
+      value={props.value}
+      maxLength={60}
+      aria-label="标签页名称"
+      ref={(el) => queueMicrotask(() => el.select())}
+      onClick={(e) => e.stopPropagation()}
+      onDblClick={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.key === "Enter") e.currentTarget.blur();
+        if (e.key === "Escape") {
+          cancelled = true;
+          props.onDone(undefined);
+        }
+      }}
+      // Removing the input on Esc may still fire blur; `cancelled` keeps that from saving.
+      onBlur={(e) => cancelled || props.onDone(e.currentTarget.value)}
+    />
   );
 }

@@ -2,16 +2,13 @@ import Monitor from "lucide-solid/icons/monitor";
 import Moon from "lucide-solid/icons/moon";
 import Settings from "lucide-solid/icons/settings";
 import Sun from "lucide-solid/icons/sun";
-import { Match, Switch } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import type { Theme } from "../../api/types";
 import { saveSettings, state } from "../../state/app";
 import { reportError } from "../../state/toast";
-import { setSettingsOpen, setSidebarView, sidebarView } from "../../state/ui";
+import { setSettingsOpen } from "../../state/ui";
 import { IconButton } from "../ui/Button";
-import { Segmented } from "../ui/Form";
 import { ConnectionList } from "./ConnectionList";
-import { HistoryList } from "./HistoryList";
 import styles from "./Sidebar.module.css";
 
 const themes: Record<Theme, { next: Theme; icon: typeof Sun; label: string }> = {
@@ -31,26 +28,8 @@ export function Sidebar() {
         <span>db-web</span>
       </div>
 
-      <div class={styles.switcher}>
-        <Segmented
-          value={sidebarView()}
-          onChange={setSidebarView}
-          options={[
-            { value: "connections", label: "连接" },
-            { value: "history", label: "历史" },
-          ]}
-        />
-      </div>
-
       <div class={styles.content}>
-        <Switch>
-          <Match when={sidebarView() === "connections"}>
-            <ConnectionList />
-          </Match>
-          <Match when={sidebarView() === "history"}>
-            <HistoryList />
-          </Match>
-        </Switch>
+        <ConnectionList />
       </div>
 
       <footer class={styles.footer}>

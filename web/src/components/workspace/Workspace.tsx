@@ -1,9 +1,9 @@
-import { createSignal } from "solid-js";
-import type { Tab } from "../../api/types";
-import { connectionById, run } from "../../state/app";
-import { loadHistory } from "../../state/history";
+import { createEffect, createSignal } from "solid-js";
+import type { Connection, Tab } from "../../api/types";
+import { run } from "../../state/app";
+import { catalogOf, ensureCatalog } from "../../state/catalog";
 import { toast } from "../../state/toast";
-import { editor, sidebarView } from "../../state/ui";
+import { editor } from "../../state/ui";
 import { SqlEditor } from "../editor/SqlEditor";
 import { ResultsPanel } from "../results/ResultsPanel";
 import { Toolbar } from "./Toolbar";
@@ -11,23 +11,21 @@ import styles from "./Workspace.module.css";
 
 const SPLIT_KEY = "dbweb.split";
 
-export function Workspace(props: { tab: Tab }) {
-  const connection = () => connectionById(props.tab.connectionId);
+export function Workspace(props: { tab: Tab; connection: Connection }) {
+  const catalog = () => catalogOf(props.connection.id)?.catalog;
   const [split, setSplit] = createSignal(Number(localStorage.getItem(SPLIT_KEY)) || 0.45);
   let container!: HTMLDivElement;
 
+  // Tables and columns, for autocompletion and the database picker.
+  createEffect(() => ensureCatalog(props.connection.id));
+
   const runScope = async (scope: "current" | "all") => {
-    if (!connection()) {
-      toast("请先为这个标签页选择一个连接");
-      return;
-    }
-    const statements = editor()?.statements(scope) ?? [];
-    if (statements.length === 0) {
+    const script = editor()?.script(scope);
+    if (!script?.statements.length) {
       toast("没有可执行的语句");
       return;
     }
-    await run(props.tab.id, statements);
-    if (sidebarView() === "history") loadHistory();
+    await run(props.tab.id, script);
   };
 
   const startResize = (e: PointerEvent) => {
@@ -47,10 +45,16 @@ export function Workspace(props: { tab: Tab }) {
 
   return (
     <div class={styles.workspace}>
-      <Toolbar tab={props.tab} connection={connection()} onRun={runScope} />
+      <Toolbar tab={props.tab} connection={props.connection} onRun={runScope} />
       <div ref={container} class={styles.split} style={{ "grid-template-rows": `${split() * 100}% auto 1fr` }}>
         <div class={styles.editorPane}>
-          <SqlEditor tabId={props.tab.id} driver={connection()?.driver ?? "postgres"} onRun={runScope} />
+          <SqlEditor
+            tabId={props.tab.id}
+            driver={props.connection.driver}
+            catalog={catalog()}
+            defaultSchema={props.tab.database || catalog()?.defaultSchema}
+            onRun={runScope}
+          />
         </div>
         <div
           class={styles.handle}
