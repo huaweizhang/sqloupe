@@ -8,6 +8,11 @@ A local SQL client for PostgreSQL and MySQL. It is a single binary: start it and
 - **Exact**: every value comes back as text, so `bigint` and `numeric`/`decimal` never lose precision, and NULL is always distinct from an empty string.
 - **Works like a command-line client**: each tab keeps its own connection, so `BEGIN`, `SET` and temporary tables last across runs.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/main-dark.png">
+  <img alt="The sqloupe main window: connections and schema on the left, the SQL editor and results on the right; IDs above 2^53 and numeric(18,4) amounts are shown exactly, and NULL is shown apart from empty strings" src="docs/screenshots/main-light.png">
+</picture>
+
 The interface is in Chinese. The labels quoted below are given as they appear on screen, with a translation.
 
 ## Install
@@ -56,6 +61,8 @@ Drop `.sql` files onto the editor to insert their contents where you release the
 ## Writing SQL with AI
 
 Click "AI" on the right of the toolbar, or press `⌘I`, to open the chat panel to the right of the editor. Its width can be dragged. Describe the query you want, and the AI writes the SQL straight into the editor; you decide when to run it. Each tab has its own conversation. It survives a reload and is deleted with the tab.
+
+![AI chat: it searches the schema by business terms, reads the table structure, writes the SQL into the editor, and after the run asks whether the result is right so it can remember what it learned](docs/screenshots/ai.png)
 
 - **How it edits**: the AI changes the editor through tool calls. It can replace everything, replace the selection, insert at the cursor (after the current statement when the cursor is inside one), or replace an exact piece of text. Each write is its own undo step, so `⌘Z` takes it back. Newly written statements are selected, so `⌘↵` runs them right away. After a partial edit the cursor sits at the end of the change, rather than selecting only the few words that changed. If you switch tabs while it answers, the SQL still goes into the original tab.
 - **What the AI sees**: the database type, the query's database, the schema (columns, table and column comments, indexes, foreign keys), the full editor text and selection, and the error from the last run. **No data from query results is sent.** The AI cannot run SQL.

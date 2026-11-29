@@ -5,3 +5,5 @@
 /web/dist/*
 !/web/dist/.keep
 .DS_Store
+# AppleDouble files macOS writes next to files with extended attributes on network shares.
+._*

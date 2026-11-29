@@ -8,6 +8,11 @@
 - **准**：所有值以文本形式返回，`bigint`、`numeric`/`decimal` 不丢精度；NULL 与空串严格区分。
 - **像命令行客户端一样工作**：每个标签页固定一条连接，`BEGIN`、`SET`、临时表跨多次执行都有效。
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/main-dark.png">
+  <img alt="sqloupe 主界面：左侧是连接和表结构，右侧是 SQL 编辑器和查询结果，超过 2^53 的编号和 numeric(18,4) 金额原样显示，NULL 和空串分开显示" src="docs/screenshots/main-light.png">
+</picture>
+
 ## 安装
 
 **下载**：在 [Releases](https://github.com/huaweizhang/sqloupe/releases) 页面下载对应系统的压缩包（macOS 和 Linux 的 arm64/amd64，以及 Windows amd64），解压后直接运行 `sqloupe`，会打开 http://127.0.0.1:4580。`checksums.txt` 里有每个压缩包的 SHA-256。
@@ -54,6 +59,8 @@ make            # 先构建前端，再编译成 bin/sqloupe
 ## AI 写 SQL
 
 点工具栏右侧的「AI」或按 `⌘I`，编辑器右边会出现对话区，宽度可以拖动。用中文描述想要的查询，AI 会把 SQL 直接写进左边的编辑器，你自己决定何时运行。每个标签页有自己的一段对话，刷新后还在，删除标签页时一起删除。
+
+![AI 对话：先按业务词搜表、查看表结构，再把 SQL 写进编辑器；运行后问结果对不对，对的话记进知识库](docs/screenshots/ai.png)
 
 - **怎么写进编辑器**：AI 通过工具调用来修改编辑器，可以替换全部、替换选区、插到光标处（光标在一条语句中间时，插到这条语句之后），或者精确替换其中一段。每次写入都是一个独立的撤销步骤，不满意可以 `⌘Z` 撤回。新写入的语句会被选中，直接按 `⌘↵` 就运行它们；局部修改之后光标停在改动末尾，不会只选中改动的那几个词。回答过程中切到别的标签页，SQL 仍然写进原来的标签页。
 - **AI 看得到什么**：数据库类型、查询所在的库、表结构（列、表和列的注释、索引、外键）、编辑器的全部内容和选区，以及上一次执行的报错。**查询结果里的数据不会发送。** AI 不能执行 SQL。
