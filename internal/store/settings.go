@@ -14,22 +14,28 @@ type Settings struct {
 	RowLimit       int    `json:"rowLimit"`       // rows kept per result set
 	TimeoutSeconds int    `json:"timeoutSeconds"` // 0 = no timeout
 	Theme          string `json:"theme"`          // system | light | dark
+	Language       string `json:"language"`       // auto (follow the browser) | zh | en
 }
 
-var themes = []string{"system", "light", "dark"}
+var (
+	themes    = []string{"system", "light", "dark"}
+	languages = []string{"auto", "zh", "en"}
+)
 
 func DefaultSettings() Settings {
-	return Settings{RowLimit: 1000, TimeoutSeconds: 300, Theme: "system"}
+	return Settings{RowLimit: 1000, TimeoutSeconds: 300, Theme: "system", Language: "auto"}
 }
 
 func (st Settings) Validate() error {
 	switch {
 	case st.RowLimit < 1 || st.RowLimit > 100_000:
-		return &ValidationError{"rowLimit must be between 1 and 100000"}
+		return &ValidationError{Msg: "rowLimit must be between 1 and 100000"}
 	case st.TimeoutSeconds < 0 || st.TimeoutSeconds > 86_400:
-		return &ValidationError{"timeoutSeconds must be between 0 and 86400"}
+		return &ValidationError{Msg: "timeoutSeconds must be between 0 and 86400"}
 	case !slices.Contains(themes, st.Theme):
-		return &ValidationError{"theme must be system, light or dark"}
+		return &ValidationError{Msg: "theme must be system, light or dark"}
+	case !slices.Contains(languages, st.Language):
+		return &ValidationError{Msg: "language must be auto, zh or en"}
 	}
 	return nil
 }

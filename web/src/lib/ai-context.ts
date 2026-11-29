@@ -28,8 +28,15 @@ export function scopeCatalog(catalog: Catalog, schema: string): Catalog {
   return { ...catalog, schemas: catalog.schemas.filter((s) => s.name === schema) };
 }
 
-const ACROSS =
-  /跨\s*(数据)?库|跨\s*schema|(其他|其它|别的|另外的?|所有|全部|各个|多个)\s*(的)?\s*(数据库|库|schema)|全库|各库/i;
+const ACROSS = new RegExp(
+  [
+    /跨\s*(数据)?库|跨\s*schema|(其他|其它|别的|另外的?|所有|全部|各个|多个)\s*(的)?\s*(数据库|库|schema)|全库|各库/
+      .source,
+    /\b(across|cross[\s-]?)\s*(all\s+|other\s+|the\s+)?(databases?|schemas?|dbs?)\b/.source,
+    /\b(other|another|all|every|each|multiple)\s+(the\s+)?(databases?|schemas?|dbs?)\b/.source,
+  ].join("|"),
+  "i",
+);
 
 /**
  * Whether the user asked to look beyond the selected database: in so many

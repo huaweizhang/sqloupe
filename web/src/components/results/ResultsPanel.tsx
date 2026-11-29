@@ -13,6 +13,7 @@ import { reportError, toast } from "../../state/toast";
 import { Spinner } from "../ui/Button";
 import { Menu, MenuGroup, MenuItem } from "../ui/Menu";
 import { ResultGrid } from "./ResultGrid";
+import { t } from "../../i18n";
 import styles from "./ResultsPanel.module.css";
 
 export function ResultsPanel(props: { tabId: number }) {
@@ -25,7 +26,7 @@ export function ResultsPanel(props: { tabId: number }) {
         <Match when={run()?.failure}>
           {(message) => (
             <div class={styles.center}>
-              <Notice tone="danger" icon={<CircleX />} title="请求失败">
+              <Notice tone="danger" icon={<CircleX />} title={t().results.requestFailed}>
                 {message()}
               </Notice>
             </div>
@@ -50,7 +51,7 @@ function Outcome(props: { run: Run; batch: Batch; tabId: number }) {
         <Show
           when={tabCount() > 1}
           fallback={
-            <span class={styles.title}>{result() ? label(result()!, 0) : statusLabel[props.batch.status]}</span>
+            <span class={styles.title}>{result() ? label(result()!, 0) : t().results.status[props.batch.status]}</span>
           }
         >
           <div class={styles.chips} role="tablist">
@@ -67,7 +68,7 @@ function Outcome(props: { run: Run; batch: Batch; tabId: number }) {
                 tone={props.batch.status === "error" ? "danger" : "warning"}
                 onClick={() => selectResult(props.tabId, props.batch.results.length)}
               >
-                {statusLabel[props.batch.status]}
+                {t().results.status[props.batch.status]}
               </Chip>
             </Show>
           </div>
@@ -96,11 +97,9 @@ function Outcome(props: { run: Run; batch: Batch; tabId: number }) {
   );
 }
 
-const statusLabel = { ok: "完成", error: "错误", cancelled: "已取消", timeout: "已超时" } as const;
-
 function label(r: Result, index: number) {
   // PostgreSQL's "INSERT 0 2" carries a legacy OID (always 0); show "INSERT 2".
-  return r.columns ? `结果 ${index + 1}` : r.command.replace(/^INSERT 0 /, "INSERT ");
+  return r.columns ? t().results.resultN(index + 1) : r.command.replace(/^INSERT 0 /, "INSERT ");
 }
 
 function Chip(props: { active: boolean; tone?: "danger" | "warning"; onClick: () => void; children: string }) {
@@ -127,10 +126,10 @@ function ResultMeta(props: { result: Result }) {
     <>
       <Show
         when={props.result.truncated}
-        fallback={<Show when={props.result.columns}>{formatCount(props.result.rowCount)} 行</Show>}
+        fallback={<Show when={props.result.columns}>{t().results.rows(formatCount(props.result.rowCount))}</Show>}
       >
-        <span class={styles.truncated} title="可在设置中调整行数上限">
-          显示前 {formatCount(props.result.rows?.length ?? 0)} 行 · 共 {formatCount(props.result.rowCount)} 行
+        <span class={styles.truncated} title={t().results.truncatedTitle}>
+          {t().results.showing(formatCount(props.result.rows?.length ?? 0), formatCount(props.result.rowCount))}
         </span>
       </Show>
       <span>{formatDuration(props.result.durationMs)}</span>
@@ -155,7 +154,7 @@ function CopyMenu(props: { run: Run; batch: Batch; result: Result | undefined })
     const r = current()!;
     const rows = r.rows ?? [];
     const text = format === "json" ? toJSON(r.columns!, rows) : toDelimited(r.columns!, rows, "\t");
-    copy(text, `已复制 ${describeRows(r)}`);
+    copy(text, t().results.copiedRows(describeRows(r)));
   };
 
   const exportCsv = () => {
@@ -173,34 +172,39 @@ function CopyMenu(props: { run: Run; batch: Batch; result: Result | undefined })
         rows: r.rows ?? [],
       })),
     );
-    const note = sets.some((r) => r.truncated) ? "，其中被截断的结果只含已加载的行" : "";
-    copy(text, `已复制 ${sets.length} 个结果${note}`);
+    copy(
+      text,
+      t().results.copiedAll(
+        sets.length,
+        sets.some((r) => r.truncated),
+      ),
+    );
   };
 
   return (
     <Show when={tables().length > 0}>
       <div class={styles.actions}>
         <Menu
-          label="复制结果"
+          label={t().results.copyMenu}
           trigger={
             <>
-              <Copy /> 复制 <ChevronDown />
+              <Copy /> {t().common.copy} <ChevronDown />
             </>
           }
         >
           <Show when={current()}>
-            <MenuGroup label="当前结果">
-              <MenuItem onSelect={() => copyCurrent("json")}>复制为 JSON</MenuItem>
-              <MenuItem hint="可粘贴到表格软件" onSelect={() => copyCurrent("tsv")}>
-                复制为 TSV
+            <MenuGroup label={t().results.current}>
+              <MenuItem onSelect={() => copyCurrent("json")}>{t().results.copyJson}</MenuItem>
+              <MenuItem hint={t().results.tsvHint} onSelect={() => copyCurrent("tsv")}>
+                {t().results.copyTsv}
               </MenuItem>
-              <MenuItem onSelect={exportCsv}>导出 CSV 文件</MenuItem>
+              <MenuItem onSelect={exportCsv}>{t().results.exportCsv}</MenuItem>
             </MenuGroup>
           </Show>
           <Show when={tables().length > 1 || !current()}>
-            <MenuGroup label={`全部结果（${tables().length} 个）`}>
-              <MenuItem hint="附带各自的 SQL" onSelect={copyAll}>
-                复制全部为 JSON
+            <MenuGroup label={t().results.all(tables().length)}>
+              <MenuItem hint={t().results.allHint} onSelect={copyAll}>
+                {t().results.copyAllJson}
               </MenuItem>
             </MenuGroup>
           </Show>
@@ -213,15 +217,15 @@ function CopyMenu(props: { run: Run; batch: Batch; result: Result | undefined })
 function describeRows(r: Result) {
   const loaded = r.rows?.length ?? 0;
   return r.truncated
-    ? `前 ${formatCount(loaded)} 行（共 ${formatCount(r.rowCount)} 行，其余未加载）`
-    : `${formatCount(loaded)} 行`;
+    ? t().results.loadedOf(formatCount(loaded), formatCount(r.rowCount))
+    : t().results.rows(formatCount(loaded));
 }
 
 function CommandSummary(props: { result: Result }) {
   return (
     <div class={styles.center}>
       <Notice tone="success" icon={<CircleCheck />} title={label(props.result, 0)}>
-        <Show when={props.result.affectedRows > 0}>影响 {formatCount(props.result.affectedRows)} 行 · </Show>
+        <Show when={props.result.affectedRows > 0}>{t().results.affected(formatCount(props.result.affectedRows))}</Show>
         {formatDuration(props.result.durationMs)}
       </Notice>
     </div>
@@ -237,13 +241,13 @@ function ErrorDetails(props: { run: Run; batch: Batch }) {
     <div class={styles.scrollArea}>
       <Switch>
         <Match when={props.batch.status === "cancelled"}>
-          <Notice tone="warning" icon={<CircleStop />} title="查询已取消">
-            已完成 {done()} 个结果，耗时 {formatDuration(props.batch.durationMs)}
+          <Notice tone="warning" icon={<CircleStop />} title={t().results.cancelledTitle}>
+            {t().results.cancelledBody(done(), formatDuration(props.batch.durationMs))}
           </Notice>
         </Match>
         <Match when={props.batch.status === "timeout"}>
-          <Notice tone="warning" icon={<Clock />} title={`查询超时（上限 ${state.settings.timeoutSeconds} 秒）`}>
-            可在设置中调整超时时间
+          <Notice tone="warning" icon={<Clock />} title={t().results.timeoutTitle(state.settings.timeoutSeconds)}>
+            {t().results.timeoutBody}
           </Notice>
         </Match>
         <Match when={true}>
@@ -251,20 +255,22 @@ function ErrorDetails(props: { run: Run; batch: Batch }) {
             tone="danger"
             icon={<CircleX />}
             title={
-              props.batch.errorStatement < 0 ? "未能开始执行" : `第 ${props.batch.errorStatement + 1} 条语句执行出错`
+              props.batch.errorStatement < 0
+                ? t().results.failedToStart
+                : t().results.failedAt(props.batch.errorStatement + 1)
             }
             code={error().code}
           >
             <p class={styles.errorMessage}>{error().message}</p>
             <Show when={error().detail}>
               <p class={styles.errorExtra}>
-                <b>详情</b>
+                <b>{t().results.detail}</b>
                 {error().detail}
               </p>
             </Show>
             <Show when={error().hint}>
               <p class={styles.errorExtra}>
-                <b>提示</b>
+                <b>{t().results.hint}</b>
                 {error().hint}
               </p>
             </Show>
@@ -287,7 +293,7 @@ function Running(props: { run: Run }) {
     <div class={styles.center}>
       <div class={styles.running}>
         <Spinner />
-        <span>正在执行{props.run.statements.length > 1 ? ` ${props.run.statements.length} 条语句` : ""}…</span>
+        <span>{t().results.running(props.run.statements.length)}</span>
         <span class={styles.elapsed}>{formatDuration(now() - props.run.startedAt)}</span>
       </div>
     </div>
@@ -298,20 +304,20 @@ function Empty() {
   return (
     <div class={styles.center}>
       <dl class={styles.shortcuts}>
-        <dt>运行当前语句</dt>
+        <dt>{t().shortcuts.runCurrent}</dt>
         <dd>
           <kbd>⌘</kbd> <kbd>↵</kbd>
         </dd>
-        <dt>运行全部</dt>
+        <dt>{t().shortcuts.runAll}</dt>
         <dd>
           <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>↵</kbd>
         </dd>
-        <dt>只运行选中部分</dt>
+        <dt>{t().shortcuts.runSelection}</dt>
         <dd>
-          选中后 <kbd>⌘</kbd> <kbd>↵</kbd>
+          {t().shortcuts.afterSelecting} <kbd>⌘</kbd> <kbd>↵</kbd>
         </dd>
-        <dt>打开 SQL 文件</dt>
-        <dd>拖到编辑器</dd>
+        <dt>{t().shortcuts.openFile}</dt>
+        <dd>{t().shortcuts.dragToEditor}</dd>
       </dl>
     </div>
   );

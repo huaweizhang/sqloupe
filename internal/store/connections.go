@@ -48,7 +48,9 @@ type ConnectionInput struct {
 }
 
 // ValidationError reports bad client input; the server maps it to HTTP 400.
-type ValidationError struct{ Msg string }
+// ValidationError is bad input, reported to the user. Zh, when set, is the
+// message in Chinese; Msg is in English.
+type ValidationError struct{ Msg, Zh string }
 
 func (e *ValidationError) Error() string { return e.Msg }
 
@@ -57,15 +59,15 @@ func (in *ConnectionSettings) Validate() error {
 	in.Host = strings.TrimSpace(in.Host)
 	switch {
 	case in.Name == "":
-		return &ValidationError{"name is required"}
+		return &ValidationError{Msg: "name is required"}
 	case !slices.Contains(Drivers, in.Driver):
-		return &ValidationError{fmt.Sprintf("driver must be one of %v", Drivers)}
+		return &ValidationError{Msg: fmt.Sprintf("driver must be one of %v", Drivers)}
 	case in.Host == "":
-		return &ValidationError{"host is required"}
+		return &ValidationError{Msg: "host is required"}
 	case in.Port < 1 || in.Port > 65535:
-		return &ValidationError{"port must be between 1 and 65535"}
+		return &ValidationError{Msg: "port must be between 1 and 65535"}
 	case !slices.Contains(TLSModes, in.TLS):
-		return &ValidationError{fmt.Sprintf("tls must be one of %v", TLSModes)}
+		return &ValidationError{Msg: fmt.Sprintf("tls must be one of %v", TLSModes)}
 	}
 	return nil
 }

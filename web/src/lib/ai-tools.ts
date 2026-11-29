@@ -4,6 +4,7 @@ import type { Catalog, CatalogSchema, CatalogTable, Driver } from "../api/types"
 import { clean, tableName, type EditorSnapshot } from "./ai-context";
 import { splitSql } from "./split-sql";
 import { checkNames } from "./sql-refs";
+import { t } from "../i18n";
 
 /** A change to the editor text, in offsets of the snapshot it was made from. */
 export interface EditorChange {
@@ -62,7 +63,7 @@ export function runTool(name: string, rawArgs: string, env: ToolEnv): ToolOutcom
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error();
     args = parsed as Record<string, unknown>;
   } catch {
-    return failure(`参数不是合法的 JSON 对象：${rawArgs.slice(0, 200)}`, `${toolLabel(name)}：参数有误`);
+    return failure(`参数不是合法的 JSON 对象：${rawArgs.slice(0, 200)}`, t().tools.badArgs(toolLabel(name)));
   }
   switch (name) {
     case "write_sql":
@@ -71,53 +72,48 @@ export function runTool(name: string, rawArgs: string, env: ToolEnv): ToolOutcom
       return checked(editSql(args, env.editor), env);
     case "list_tables":
       if (typeof args.schema === "string" && outside(env, args.schema.trim()))
-        return failure(scopeRefusal(env, args.schema.trim()), `查看表清单：${args.schema} 不在范围内`);
+        return failure(scopeRefusal(env, args.schema.trim()), t().tools.outOfScope(toolLabel(name), args.schema));
       return listTables(args, env.catalog);
     case "search_schema":
       if (typeof args.schema === "string" && outside(env, args.schema.trim()))
-        return failure(scopeRefusal(env, args.schema.trim()), `搜索表结构：${args.schema} 不在范围内`);
+        return failure(scopeRefusal(env, args.schema.trim()), t().tools.outOfScope(toolLabel(name), args.schema));
       return searchSchema(args, env.catalog, env.defaultSchema);
     case "describe_tables":
       return describeTables(args, env.catalog, env.defaultSchema, (schema) =>
         outside(env, schema) ? scopeRefusal(env, schema) : undefined,
       );
     default:
-      return failure(`没有名为 ${name} 的工具`, `未知工具 ${name}`);
+      return failure(`没有名为 ${name} 的工具`, t().tools.unknown(name));
   }
 }
 
+/** A tool's name as shown to people, in the current language. */
 export function toolLabel(name: string): string {
-  return (
-    {
-      write_sql: "写入编辑器",
-      edit_sql: "修改编辑器",
-      list_tables: "查看表清单",
-      search_schema: "搜索表结构",
-      save_knowledge: "记入知识库",
-      delete_knowledge: "删除知识库条目",
-      read_knowledge: "读取知识库",
-      describe_tables: "查看表结构",
-    }[name] ?? name
-  );
+  return t().tools.label[name] ?? name;
 }
 
+// What the model is told was done (the note says it in the UI's language).
 const MODES = { replace_all: "替换了全部内容", replace_selection: "替换了选中部分", insert_at_cursor: "插入到光标处" };
 
 function writeSql(args: Record<string, unknown>, editor: EditorSnapshot, driver: Driver): ToolOutcome {
   const { sql, mode } = args;
-  if (typeof sql !== "string" || sql.trim() === "") return failure("sql 不能为空", "写入编辑器：没有内容");
+  if (typeof sql !== "string" || sql.trim() === "")
+    return failure("sql 不能为空", t().tools.noContent(toolLabel("write_sql")));
   if (typeof mode !== "string" || !(mode in MODES))
-    return failure("mode 必须是 replace_all、replace_selection 或 insert_at_cursor", "写入编辑器：参数有误");
+    return failure(
+      "mode 必须是 replace_all、replace_selection 或 insert_at_cursor",
+      t().tools.badArgs(toolLabel("write_sql")),
+    );
 
   const { doc } = editor;
   let { from, to } = editor;
-  let how = MODES[mode as keyof typeof MODES];
+  let done = mode as keyof typeof MODES;
   if (mode === "replace_all") {
     from = 0;
     to = doc.length;
   } else if (mode === "insert_at_cursor" || from === to) {
     from = to = insertionPoint(doc, editor.head, driver);
-    if (mode === "replace_selection") how = MODES.insert_at_cursor;
+    done = "insert_at_cursor";
   }
   // The SQL gets lines of its own, never glued to the text around it; a line
   // break already there is reused rather than doubled.
@@ -130,20 +126,23 @@ function writeSql(args: Record<string, unknown>, editor: EditorSnapshot, driver:
   return {
     ok: true,
     change,
-    result: `已写入编辑器（${how}），位于第 ${span} 行。`,
-    note: `${how}，${linesOf(sql)} 行`,
+    result: `已写入编辑器（${MODES[done]}），位于第 ${span} 行。`,
+    note: t().tools.wrote(t().tools.mode[done], linesOf(sql)),
   };
 }
 
 function editSql(args: Record<string, unknown>, editor: EditorSnapshot): ToolOutcome {
   const { old: oldText, new: newText } = args;
   if (typeof oldText !== "string" || oldText === "" || typeof newText !== "string")
-    return failure("old 和 new 都必须是字符串，old 不能为空", "修改编辑器：参数有误");
+    return failure("old 和 new 都必须是字符串，old 不能为空", t().tools.badArgs(toolLabel("edit_sql")));
   const { doc } = editor;
   const count = occurrences(doc, oldText);
   if (count !== 1) {
     const why = count === 0 ? "编辑器里找不到这段原文" : `这段原文在编辑器里出现了 ${count} 次，请带上更多上下文`;
-    return failure(`${why}。编辑器当前内容：\n<sql>\n${doc.slice(0, 30_000)}\n</sql>`, "修改编辑器：没找到要改的位置");
+    return failure(
+      `${why}。编辑器当前内容：\n<sql>\n${doc.slice(0, 30_000)}\n</sql>`,
+      t().tools.editNotFound(toolLabel("edit_sql")),
+    );
   }
   const from = doc.indexOf(oldText);
   const change = { from, to: from + oldText.length, insert: newText };
@@ -151,7 +150,7 @@ function editSql(args: Record<string, unknown>, editor: EditorSnapshot): ToolOut
     ok: true,
     change,
     result: `已修改编辑器第 ${lineSpan(doc, change)} 行。`,
-    note: `修改了第 ${lineSpan(doc, change)} 行`,
+    note: t().tools.edited(lineSpan(doc, change)),
   };
 }
 
@@ -178,7 +177,7 @@ function checked(outcome: ToolOutcome, env: ToolEnv): ToolOutcome {
     result:
       `${outcome.result}\n但是${NAMES_MISSING}，SQL 很可能写错了：\n${list}\n` +
       "请用 search_schema、describe_tables 查清楚，再用 edit_sql 改正；如果确认没错（比如是你自己定义的别名），在回复里向用户说明。",
-    note: `${outcome.note}；${problems.length} 个名称在表结构里找不到`,
+    note: t().tools.namesMissing(outcome.note, problems.length),
   };
 }
 
@@ -198,11 +197,12 @@ export function insertionPoint(doc: string, head: number, driver: Driver): numbe
 const MAX_LISTED = 500;
 
 function listTables(args: Record<string, unknown>, catalog: Catalog | undefined): ToolOutcome {
-  if (!catalog) return failure("表结构还没有加载完，请稍后再试", "查看表清单：结构未加载");
+  if (!catalog) return failure("表结构还没有加载完，请稍后再试", t().tools.notLoaded(toolLabel("list_tables")));
   const schema = typeof args.schema === "string" ? args.schema.trim() : "";
   const pattern = typeof args.pattern === "string" ? args.pattern.trim().toLowerCase() : "";
   const schemas = catalog.schemas.filter((s) => !schema || sameName(s.name, schema));
-  if (schema && schemas.length === 0) return failure(`没有名为 ${schema} 的库（schema）`, `查看表清单：没有 ${schema}`);
+  if (schema && schemas.length === 0)
+    return failure(`没有名为 ${schema} 的库（schema）`, t().tools.noSuchSchema(toolLabel("list_tables"), schema));
 
   const names: string[] = [];
   for (const s of schemas)
@@ -210,11 +210,11 @@ function listTables(args: Record<string, unknown>, catalog: Catalog | undefined)
       if (!pattern || t.name.toLowerCase().includes(pattern)) names.push(`${s.name}.${tableName(t, 40)}`);
   const shown = names.slice(0, MAX_LISTED);
   const more = names.length > MAX_LISTED ? `\n……另有 ${names.length - MAX_LISTED} 个，请用 pattern 缩小范围` : "";
-  const scope = [schema, pattern && `含“${pattern}”`].filter(Boolean).join("，");
+  const scope = [schema, pattern && t().tools.containing(pattern)].filter(Boolean).join(", ");
   return {
     ok: true,
     result: names.length ? shown.join("\n") + more : "没有符合条件的表",
-    note: `查看了表清单${scope ? `（${scope}）` : ""}，${names.length} 个`,
+    note: t().tools.listed(scope, names.length),
   };
 }
 
@@ -226,9 +226,10 @@ function describeTables(
   defaultSchema: string,
   refuse: (schema: string) => string | undefined = () => undefined,
 ): ToolOutcome {
-  if (!catalog) return failure("表结构还没有加载完，请稍后再试", "查看表结构：结构未加载");
+  if (!catalog) return failure("表结构还没有加载完，请稍后再试", t().tools.notLoaded(toolLabel("describe_tables")));
   const tables = Array.isArray(args.tables) ? args.tables.filter((t): t is string => typeof t === "string") : [];
-  if (tables.length === 0) return failure("tables 必须是非空的表名数组", "查看表结构：参数有误");
+  if (tables.length === 0)
+    return failure("tables 必须是非空的表名数组", t().tools.badArgs(toolLabel("describe_tables")));
 
   const out: string[] = [];
   const found: string[] = [];
@@ -256,7 +257,7 @@ function describeTables(
     out.push(...describeTable(catalog, hit.schema, hit.table));
   }
   if (tables.length > MAX_DESCRIBED) out.push(`（一次最多 ${MAX_DESCRIBED} 张，其余没有列出）`);
-  return { ok: true, result: out.join("\n"), note: `查看了表结构：${found.join(", ") || "没找到"}` };
+  return { ok: true, result: out.join("\n"), note: t().tools.described(found) };
 }
 
 /** A table for the model: columns with comments, keys and references. */
@@ -313,18 +314,22 @@ const MAX_KEYWORDS = 12;
  * them in the table's own name or comment, come first.
  */
 function searchSchema(args: Record<string, unknown>, catalog: Catalog | undefined, defaultSchema: string): ToolOutcome {
-  if (!catalog) return failure("表结构还没有加载完，请稍后再试", "搜索表结构：结构未加载");
+  if (!catalog) return failure("表结构还没有加载完，请稍后再试", t().tools.notLoaded(toolLabel("search_schema")));
   const raw = Array.isArray(args.keywords) ? args.keywords : typeof args.keywords === "string" ? [args.keywords] : [];
   const keywords = [
     ...new Set(raw.filter((k): k is string => typeof k === "string").map((k) => k.trim().toLowerCase())),
   ]
     .filter(Boolean)
     .slice(0, MAX_KEYWORDS);
-  if (keywords.length === 0) return failure("keywords 必须是非空的关键词数组", "搜索表结构：参数有误");
+  if (keywords.length === 0)
+    return failure("keywords 必须是非空的关键词数组", t().tools.badArgs(toolLabel("search_schema")));
   const schemaName = typeof args.schema === "string" ? args.schema.trim() : "";
   const schemas = catalog.schemas.filter((s) => !schemaName || sameName(s.name, schemaName));
   if (schemaName && schemas.length === 0)
-    return failure(`没有名为 ${schemaName} 的库（schema）`, `搜索表结构：没有 ${schemaName}`);
+    return failure(
+      `没有名为 ${schemaName} 的库（schema）`,
+      t().tools.noSuchSchema(toolLabel("search_schema"), schemaName),
+    );
 
   // Names match with or without underscores: bankcard finds BANK_CARD.
   const squash = (s: string) => s.toLowerCase().replace(/_/g, "");
@@ -366,7 +371,7 @@ function searchSchema(args: Record<string, unknown>, catalog: Catalog | undefine
   return {
     ok: true,
     result: hits.length ? listed.join("\n") + more : "没有找到相关的表，换个说法（中文词、英文名或缩写）再试",
-    note: `搜索了“${keywords.join("、")}”${schemaName ? `（${schemaName}）` : ""}，${hits.length} 张表`,
+    note: t().tools.searched(keywords, schemaName, hits.length),
   };
 }
 

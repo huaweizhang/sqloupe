@@ -1,7 +1,8 @@
 // The knowledge base as the model sees and edits it. Entries are written by
 // the model itself from queries the user confirmed, and revised when wrong.
 import type { Catalog, Knowledge } from "../api/types";
-import { ERROR_PREFIX, type ToolOutcome } from "./ai-tools";
+import { t } from "../i18n";
+import { ERROR_PREFIX, toolLabel, type ToolOutcome } from "./ai-tools";
 
 // Characters of the knowledge base that go into the system prompt in full;
 // past that, the entries most like the question, and topics for the rest.
@@ -153,40 +154,41 @@ export async function runKnowledgeTool(
       const { topic, content } = args;
       const id = toId(args.id);
       if (typeof topic !== "string" || !topic.trim() || typeof content !== "string" || !content.trim())
-        return fail("topic 和 content 都不能为空", "记入知识库：参数有误");
+        return fail("topic 和 content 都不能为空", t().tools.badArgs(toolLabel(name)));
       if (id !== undefined && id !== null && !find(id))
-        return fail(`没有 id 为 ${String(id)} 的条目；新增时不要填 id`, "记入知识库：条目不存在");
+        return fail(`没有 id 为 ${String(id)} 的条目；新增时不要填 id`, t().tools.entryMissing(toolLabel(name)));
       const gone = store.catalog ? missingTables(content, store.catalog) : [];
       if (gone.length)
         return fail(
           `没有保存：${gone.join("、")} 在表结构里不存在。知识库只记核实过的名称，请查清后改正（或去掉这部分）再保存`,
-          "记入知识库：有不存在的表",
+          t().tools.knowledgeGoneTables(toolLabel(name)),
         );
       const saved = await store.save({ ...(typeof id === "number" && { id }), topic, content });
-      const how = typeof id === "number" ? "更新了知识库" : "记入知识库";
       const result = typeof id === "number" ? `已更新条目 #${saved.id}。` : `已新增条目 #${saved.id}。`;
-      return { ok: true, result, note: `${how}：${saved.topic}` };
+      const note =
+        typeof id === "number" ? t().tools.knowledgeUpdated(saved.topic) : t().tools.knowledgeSaved(saved.topic);
+      return { ok: true, result, note };
     }
     if (name === "delete_knowledge") {
       const entry = find(args.id);
-      if (!entry) return fail(`没有 id 为 ${String(args.id)} 的条目`, "删除知识库条目：条目不存在");
+      if (!entry) return fail(`没有 id 为 ${String(args.id)} 的条目`, t().tools.entryMissing(toolLabel(name)));
       await store.remove(entry.id);
-      return { ok: true, result: "已删除。", note: `删除了知识库条目：${entry.topic}` };
+      return { ok: true, result: "已删除。", note: t().tools.knowledgeDeleted(entry.topic) };
     }
     if (name === "read_knowledge") {
       const ids = Array.isArray(args.ids) ? args.ids : [];
       const found = ids.map(find).filter((k): k is Knowledge => !!k);
-      if (found.length === 0) return fail("没有找到这些 id 的条目", "读取知识库：没找到");
+      if (found.length === 0) return fail("没有找到这些 id 的条目", t().tools.notFound(toolLabel(name)));
       return {
         ok: true,
         result: found.map((k) => entryText(k)).join("\n\n"),
-        note: `读取了知识库：${found.map((k) => k.topic).join("、")}`,
+        note: t().tools.knowledgeRead(found.map((k) => k.topic)),
       };
     }
   } catch (e) {
-    return fail(`保存失败：${e instanceof Error ? e.message : String(e)}`, "知识库保存失败");
+    return fail(`保存失败：${e instanceof Error ? e.message : String(e)}`, t().tools.knowledgeFailed);
   }
-  return fail(`没有名为 ${name} 的工具`, `未知工具 ${name}`);
+  return fail(`没有名为 ${name} 的工具`, t().tools.unknown(name));
 }
 
 export const KNOWLEDGE_TOOLS = new Set(["save_knowledge", "delete_knowledge", "read_knowledge"]);

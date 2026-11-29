@@ -2,6 +2,7 @@ import { createSignal } from "solid-js";
 import { createStore, produce } from "solid-js/store";
 import { api } from "../api/client";
 import type { Batch, BatchStatus, Connection, ConnectionInput, Settings, Tab } from "../api/types";
+import { applyLanguage, t } from "../i18n";
 import { sameSql, splitSql, type Script, type Statement } from "../lib/split-sql";
 import { forgetCatalog, refreshCatalog } from "./catalog";
 import { errorMessage, reportError } from "./toast";
@@ -24,7 +25,7 @@ const [state, setState] = createStore<AppState>({
   tabs: [],
   selectedConnectionId: null,
   activeTabs: {},
-  settings: { rowLimit: 1000, timeoutSeconds: 300, theme: "system" },
+  settings: { rowLimit: 1000, timeoutSeconds: 300, theme: "system", language: "auto" },
   ready: false,
 });
 
@@ -130,6 +131,7 @@ export async function init() {
     api.settings.get(),
   ]);
   setState({ connections, tabs, settings, activeTabs: readActiveTabs() });
+  applyLanguage(settings.language);
 
   const remembered = Number(localStorage.getItem(SELECTED_KEY));
   const first = connections.find((c) => c.id === remembered) ?? connections[0];
@@ -298,18 +300,20 @@ function saveContent(id: number, keepalive = false) {
   if (tab) api.tabs.update(id, { content: tab.content }, keepalive).catch(reportError);
 }
 
-const DEFAULT_TITLE = /^查询 (\d+)$/;
+// Either language's default, so tabs named before a language switch count too.
+const DEFAULT_TITLE = /^(?:查询|Query) (\d+)$/;
 
-/** Whether a tab still has the title it was created with ("查询 N"). */
+/** Whether a tab still has the title it was created with ("Query N"). */
 export const hasDefaultTitle = (tab: Tab) => DEFAULT_TITLE.test(tab.title);
 
 function nextTabTitle(connectionId: number): string {
-  const numbers = connectionTabs(connectionId).map((t) => Number(DEFAULT_TITLE.exec(t.title)?.[1] ?? 0));
-  return `查询 ${Math.max(0, ...numbers) + 1}`;
+  const numbers = connectionTabs(connectionId).map((tab) => Number(DEFAULT_TITLE.exec(tab.title)?.[1] ?? 0));
+  return t().tabs.defaultTitle(Math.max(0, ...numbers) + 1);
 }
 
 // --- settings ---------------------------------------------------------------
 
 export async function saveSettings(settings: Settings) {
   setState("settings", await api.settings.put(settings));
+  applyLanguage(state.settings.language);
 }

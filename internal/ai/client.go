@@ -50,6 +50,19 @@ func DefaultExtraBody(model string) string {
 // ErrNotConfigured is returned when no API key is set.
 var ErrNotConfigured = errors.New("AI is not configured")
 
+// ErrBadExtraBody is returned for an extra-body setting that is not a JSON object.
+var ErrBadExtraBody = errors.New("extra parameters must be a JSON object")
+
+// ErrEmptyResponse is returned when the gateway answers with nothing.
+var ErrEmptyResponse = errors.New("the model API returned an empty response")
+
+// BadResponseError is a gateway answer that is neither SSE nor JSON.
+type BadResponseError struct{ Body string }
+
+func (e *BadResponseError) Error() string {
+	return fmt.Sprintf("cannot parse the model API response: %.200s", e.Body)
+}
+
 type Config struct {
 	Endpoint string
 	APIKey   string
@@ -98,7 +111,7 @@ func ParseExtraBody(raw, model string) (map[string]any, error) {
 	}
 	var m map[string]any
 	if err := json.Unmarshal([]byte(raw), &m); err != nil || m == nil {
-		return nil, errors.New("额外参数必须是一个 JSON 对象")
+		return nil, ErrBadExtraBody
 	}
 	return m, nil
 }
@@ -194,9 +207,9 @@ type APIError struct {
 
 func (e *APIError) Error() string {
 	if e.Status == 0 {
-		return e.Message
+		return "model API error: " + e.Message
 	}
-	return fmt.Sprintf("模型服务返回 %d：%s", e.Status, e.Message)
+	return fmt.Sprintf("model API returned %d: %s", e.Status, e.Message)
 }
 
 // Models lists the model ids the gateway offers.
@@ -223,7 +236,7 @@ func (c *Client) Models(ctx context.Context) ([]string, error) {
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &list); err != nil {
-		return nil, fmt.Errorf("模型列表无法解析：%w", err)
+		return nil, &BadResponseError{Body: string(body)}
 	}
 	ids := make([]string, 0, len(list.Data))
 	for _, m := range list.Data {
@@ -432,18 +445,18 @@ func (a *accumulator) line(line string) (done bool, err error) {
 func (a *accumulator) whole() error {
 	text := bytes.TrimSpace(a.raw.Bytes())
 	if len(text) == 0 {
-		return errors.New("模型服务返回了空响应")
+		return ErrEmptyResponse
 	}
 	var ch chunk
 	if err := json.Unmarshal(text, &ch); err != nil {
-		return fmt.Errorf("模型服务的响应无法解析：%.200s", text)
+		return &BadResponseError{Body: string(text)}
 	}
 	return a.apply(ch, false)
 }
 
 func (a *accumulator) apply(ch chunk, streamed bool) error {
 	if ch.Error != nil && ch.Error.Message != "" {
-		return &APIError{Message: "模型服务出错：" + ch.Error.Message, Type: ch.Error.Type}
+		return &APIError{Message: ch.Error.Message, Type: ch.Error.Type}
 	}
 	if ch.Model != "" {
 		a.model = ch.Model

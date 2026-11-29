@@ -9,12 +9,13 @@ import { reportError } from "../../state/toast";
 import { setSettingsOpen } from "../../state/ui";
 import { IconButton } from "../ui/Button";
 import { ConnectionList } from "./ConnectionList";
+import { t } from "../../i18n";
 import styles from "./Sidebar.module.css";
 
-const themes: Record<Theme, { next: Theme; icon: typeof Sun; label: string }> = {
-  system: { next: "light", icon: Monitor, label: "主题：跟随系统" },
-  light: { next: "dark", icon: Sun, label: "主题：浅色" },
-  dark: { next: "system", icon: Moon, label: "主题：深色" },
+const themes: Record<Theme, { next: Theme; icon: typeof Sun }> = {
+  system: { next: "light", icon: Monitor },
+  light: { next: "dark", icon: Sun },
+  dark: { next: "system", icon: Moon },
 };
 
 export function Sidebar() {
@@ -33,10 +34,10 @@ export function Sidebar() {
       </div>
 
       <footer class={styles.footer}>
-        <IconButton title={theme().label} onClick={cycleTheme}>
+        <IconButton title={t().theme.current(t().theme[state.settings.theme])} onClick={cycleTheme}>
           <Dynamic component={theme().icon} />
         </IconButton>
-        <IconButton title="设置" onClick={() => setSettingsOpen(true)}>
+        <IconButton title={t().common.settings} onClick={() => setSettingsOpen(true)}>
           <Settings />
         </IconButton>
       </footer>

@@ -12,6 +12,7 @@ import { reportError } from "../../state/toast";
 import { setEditingConnection } from "../../state/ui";
 import { Button, IconButton } from "../ui/Button";
 import { SchemaTree } from "./SchemaTree";
+import { t } from "../../i18n";
 import styles from "./Sidebar.module.css";
 
 // Only the selected connection shows its structure; clicking it again folds it.
@@ -22,8 +23,8 @@ export function ConnectionList() {
   return (
     <>
       <div class={styles.sectionHeader}>
-        <span>连接</span>
-        <IconButton title="新建连接" onClick={() => setEditingConnection(null)}>
+        <span>{t().connections.heading}</span>
+        <IconButton title={t().connections.newConnection} onClick={() => setEditingConnection(null)}>
           <Plus />
         </IconButton>
       </div>
@@ -32,14 +33,14 @@ export function ConnectionList() {
         when={state.connections.length > 0}
         fallback={
           <div class={styles.empty}>
-            <p>还没有保存的连接</p>
+            <p>{t().connections.none}</p>
             <Button variant="primary" size="sm" onClick={() => setEditingConnection(null)}>
-              <Plus /> 新建连接
+              <Plus /> {t().connections.newConnection}
             </Button>
           </div>
         }
       >
-        <ul class={styles.list} aria-label="连接">
+        <ul class={styles.list} aria-label={t().connections.heading}>
           <For each={state.connections}>{(c) => <ConnectionItem connection={c} />}</For>
         </ul>
       </Show>
@@ -98,14 +99,14 @@ function ConnectionItem(props: { connection: Connection }) {
         <span class={styles.itemActions} onClick={(e) => e.stopPropagation()}>
           <Show when={expanded()}>
             <IconButton
-              title="刷新结构"
+              title={t().connections.refresh}
               class={loading() ? styles.spinning : ""}
               onClick={() => loadCatalog(props.connection.id)}
             >
               <RefreshCw />
             </IconButton>
           </Show>
-          <IconButton title="编辑连接" onClick={() => setEditingConnection(props.connection)}>
+          <IconButton title={t().connections.edit} onClick={() => setEditingConnection(props.connection)}>
             <Pencil />
           </IconButton>
         </span>

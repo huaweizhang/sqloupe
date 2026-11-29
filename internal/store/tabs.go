@@ -69,7 +69,7 @@ type NewTab struct {
 
 func (s *Store) CreateTab(ctx context.Context, t NewTab) (Tab, error) {
 	if _, err := s.GetConnection(ctx, t.ConnectionID); errors.Is(err, ErrNotFound) {
-		return Tab{}, &ValidationError{"connection does not exist"}
+		return Tab{}, &ValidationError{Msg: "connection does not exist"}
 	} else if err != nil {
 		return Tab{}, err
 	}

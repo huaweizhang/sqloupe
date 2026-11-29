@@ -8,6 +8,7 @@ import (
 	"strconv"
 
 	"sqloupe/internal/engine"
+	"sqloupe/internal/lang"
 	"sqloupe/internal/store"
 )
 
@@ -51,7 +52,13 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	var validation *store.ValidationError
 	var bad badRequest
 	switch {
-	case errors.As(err, &validation), errors.As(err, &bad):
+	case errors.As(err, &validation):
+		msg := validation.Msg
+		if validation.Zh != "" {
+			msg = lang.Pick(r.Context(), validation.Zh, validation.Msg)
+		}
+		writeError(w, http.StatusBadRequest, msg)
+	case errors.As(err, &bad):
 		writeError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, store.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not found")

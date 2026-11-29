@@ -4,6 +4,7 @@ import Sparkles from "lucide-solid/icons/sparkles";
 import Square from "lucide-solid/icons/square";
 import { createMemo, For, Show } from "solid-js";
 import type { Connection, Tab } from "../../api/types";
+import { t } from "../../i18n";
 import { cancelRun, runOf, setTabDatabase } from "../../state/app";
 import { catalogOf } from "../../state/catalog";
 import { chatOpen, toggleChat } from "../../state/ui";
@@ -25,7 +26,7 @@ export function Toolbar(props: ToolbarProps) {
 
       <Show when={props.connection?.readOnly}>
         <span class={styles.readOnly}>
-          <Lock /> 只读
+          <Lock /> {t().toolbar.readOnly}
         </span>
       </Show>
 
@@ -36,16 +37,16 @@ export function Toolbar(props: ToolbarProps) {
         fallback={
           <>
             <Button variant="ghost" onClick={() => props.onRun("all")}>
-              运行全部 <kbd>⇧⌘↵</kbd>
+              {t().toolbar.runAll} <kbd>⇧⌘↵</kbd>
             </Button>
             <Button variant="primary" onClick={() => props.onRun("current")}>
-              <Play /> 运行 <kbd>⌘↵</kbd>
+              <Play /> {t().toolbar.run} <kbd>⌘↵</kbd>
             </Button>
           </>
         }
       >
         <Button onClick={() => cancelRun(props.tab.id)}>
-          <Square /> 停止
+          <Square /> {t().common.stop}
         </Button>
       </Show>
 
@@ -54,7 +55,7 @@ export function Toolbar(props: ToolbarProps) {
         class={styles.aiToggle}
         classList={{ [styles.aiToggleOn]: chatOpen() }}
         aria-pressed={chatOpen()}
-        title={chatOpen() ? "收起 AI 对话（⌘I）" : "和 AI 对话，让它写 SQL（⌘I）"}
+        title={chatOpen() ? t().toolbar.closeChat : t().toolbar.openChat}
         onClick={() => toggleChat()}
       >
         <Sparkles /> AI
@@ -69,7 +70,7 @@ export function Toolbar(props: ToolbarProps) {
  */
 function DatabasePicker(props: { tab: Tab; connection: Connection }) {
   const catalog = () => catalogOf(props.connection.id)?.catalog;
-  const noun = () => (props.connection.driver === "mysql" ? "数据库" : "Schema");
+  const noun = () => (props.connection.driver === "mysql" ? t().toolbar.database : t().toolbar.schema);
   const names = createMemo(() => {
     const list = catalog()?.schemas.map((s) => s.name) ?? [];
     // A saved choice stays visible while the catalog loads, or after it was dropped.
@@ -78,14 +79,18 @@ function DatabasePicker(props: { tab: Tab; connection: Connection }) {
   });
   const defaultLabel = () => {
     const name = catalog()?.defaultSchema;
-    return name ? `默认（${name}）` : props.connection.driver === "mysql" ? "未选择数据库" : "默认";
+    return name
+      ? t().toolbar.defaultWith(name)
+      : props.connection.driver === "mysql"
+        ? t().toolbar.noDatabase
+        : t().toolbar.default;
   };
 
   return (
     <label class={styles.picker} style={{ "--dot": props.connection.color || "var(--text-faint)" }}>
       <select
         aria-label={noun()}
-        title={`查询在哪个${noun()}中执行；选定后，表名可以不写${noun()}前缀`}
+        title={t().toolbar.pickerTitle(noun())}
         onChange={(e) => setTabDatabase(props.tab.id, e.currentTarget.value)}
       >
         {/* `selected` per option, not `value` on the select: it holds however

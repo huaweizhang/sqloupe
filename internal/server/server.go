@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"sqloupe/internal/engine"
+	"sqloupe/internal/lang"
 	"sqloupe/internal/store"
 )
 
@@ -71,5 +72,5 @@ func New(cfg Config) http.Handler {
 	})
 	mux.Handle("/", spa(cfg.Assets))
 
-	return guard(cfg.AllowedOrigins, mux)
+	return guard(cfg.AllowedOrigins, lang.Middleware(mux))
 }

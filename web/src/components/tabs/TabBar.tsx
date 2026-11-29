@@ -15,6 +15,7 @@ import {
 } from "../../state/app";
 import { reportError } from "../../state/toast";
 import { IconButton } from "../ui/Button";
+import { t } from "../../i18n";
 import styles from "./TabBar.module.css";
 
 export function TabBar() {
@@ -23,7 +24,7 @@ export function TabBar() {
       <div class={styles.tabs} role="tablist">
         <For each={connectionTabs(state.selectedConnectionId)}>{(tab) => <TabItem tab={tab} />}</For>
       </div>
-      <IconButton title="新建标签页" onClick={() => newTab().catch(reportError)}>
+      <IconButton title={t().tabs.newTab} onClick={() => newTab().catch(reportError)}>
         <Plus />
       </IconButton>
     </div>
@@ -47,7 +48,7 @@ function TabItem(props: { tab: Tab }) {
       tabIndex={0}
       class={styles.tab}
       classList={{ [styles.active]: active() }}
-      title={editing() ? undefined : `${props.tab.title}（双击或右键可重命名）`}
+      title={editing() ? undefined : t().tabs.renameHint(props.tab.title)}
       onClick={() => activateTab(props.tab.id)}
       onAuxClick={(e) => e.button === 1 && close(e)}
       onDblClick={() => setEditing(true)}
@@ -67,7 +68,7 @@ function TabItem(props: { tab: Tab }) {
           }}
         />
       </Show>
-      <button type="button" class={styles.close} aria-label="关闭标签页" onClick={close}>
+      <button type="button" class={styles.close} aria-label={t().tabs.close} onClick={close}>
         <X />
       </button>
     </div>
@@ -82,7 +83,7 @@ function TitleInput(props: { value: string; onDone: (title: string | undefined) 
       class={styles.rename}
       value={props.value}
       maxLength={60}
-      aria-label="标签页名称"
+      aria-label={t().tabs.nameLabel}
       ref={(el) => queueMicrotask(() => el.select())}
       onClick={(e) => e.stopPropagation()}
       onDblClick={(e) => e.stopPropagation()}

@@ -1,6 +1,7 @@
 import X from "lucide-solid/icons/x";
 import { createEffect, Show, type JSX } from "solid-js";
 import { IconButton } from "./Button";
+import { t } from "../../i18n";
 import styles from "./ui.module.css";
 
 interface DialogProps {
@@ -35,7 +36,7 @@ export function Dialog(props: DialogProps) {
       <Show when={props.open}>
         <header class={styles.dialogHeader}>
           <h2 class={styles.dialogTitle}>{props.title}</h2>
-          <IconButton title="关闭" onClick={props.onClose}>
+          <IconButton title={t().common.close} onClick={props.onClose}>
             <X />
           </IconButton>
         </header>

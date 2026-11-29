@@ -144,10 +144,14 @@ export interface Catalog {
 
 export type Theme = "system" | "light" | "dark";
 
+/** The UI language: "auto" follows the browser. */
+export type LanguageSetting = "auto" | "zh" | "en";
+
 export interface Settings {
   rowLimit: number;
   timeoutSeconds: number;
   theme: Theme;
+  language: LanguageSetting;
 }
 
 /** How to reach the model gateway: internal/store/ai.go. The key never comes back. */

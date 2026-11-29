@@ -1,3 +1,5 @@
+import { lang, t } from "../i18n";
+
 const count = new Intl.NumberFormat("en-US");
 
 export const formatCount = (n: number) => count.format(n);
@@ -10,16 +12,17 @@ export function formatDuration(ms: number): string {
   return `${minutes}m ${Math.round((ms % 60_000) / 1000)}s`;
 }
 
-const relative = new Intl.RelativeTimeFormat("zh-CN", { numeric: "auto" });
+const locale = () => (lang() === "zh" ? "zh-CN" : "en");
 
 export function formatRelativeTime(iso: string, now = Date.now()): string {
+  const relative = new Intl.RelativeTimeFormat(locale(), { numeric: "auto" });
   const seconds = Math.round((new Date(iso).getTime() - now) / 1000);
   const abs = Math.abs(seconds);
-  if (abs < 45) return "刚刚";
+  if (abs < 45) return t().time.justNow;
   if (abs < 3600) return relative.format(Math.round(seconds / 60), "minute");
   if (abs < 86_400) return relative.format(Math.round(seconds / 3600), "hour");
   if (abs < 7 * 86_400) return relative.format(Math.round(seconds / 86_400), "day");
-  return new Date(iso).toLocaleDateString("zh-CN");
+  return new Date(iso).toLocaleDateString(locale());
 }
 
 export const driverLabel = { postgres: "PostgreSQL", mysql: "MySQL" } as const;

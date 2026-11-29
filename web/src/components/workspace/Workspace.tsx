@@ -8,6 +8,7 @@ import { ChatPanel } from "../ai/ChatPanel";
 import { SqlEditor } from "../editor/SqlEditor";
 import { ResultsPanel } from "../results/ResultsPanel";
 import { Toolbar } from "./Toolbar";
+import { t } from "../../i18n";
 import styles from "./Workspace.module.css";
 
 const SPLIT_KEY = "sqloupe.split";
@@ -34,7 +35,7 @@ export function Workspace(props: { tab: Tab; connection: Connection }) {
   const runScope = async (scope: "current" | "all") => {
     const script = editor()?.script(scope);
     if (!script?.statements.length) {
-      toast("没有可执行的语句");
+      toast(t().workspace.nothingToRun);
       return;
     }
     await run(props.tab.id, script);
@@ -91,7 +92,7 @@ export function Workspace(props: { tab: Tab; connection: Connection }) {
               class={styles.vhandle}
               role="separator"
               aria-orientation="vertical"
-              aria-label="调整编辑器与 AI 对话的宽度"
+              aria-label={t().workspace.resizeChat}
               onPointerDown={startChatResize}
             />
             <ChatPanel tab={props.tab} />
@@ -101,7 +102,7 @@ export function Workspace(props: { tab: Tab; connection: Connection }) {
           class={styles.handle}
           role="separator"
           aria-orientation="horizontal"
-          aria-label="调整编辑器与结果区高度"
+          aria-label={t().workspace.resizeResults}
           onPointerDown={startResize}
         />
         <div class={styles.resultsPane}>

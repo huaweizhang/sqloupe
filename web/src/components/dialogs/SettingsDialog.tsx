@@ -1,7 +1,8 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
 import { createStore } from "solid-js/store";
 import { api } from "../../api/client";
-import type { AIConfigInput, Settings, Theme } from "../../api/types";
+import type { AIConfigInput, LanguageSetting, Settings, Theme } from "../../api/types";
+import { t } from "../../i18n";
 import { setAIConfig } from "../../state/ai";
 import { saveSettings, state } from "../../state/app";
 import { errorMessage, reportError, toast } from "../../state/toast";
@@ -11,10 +12,18 @@ import { Dialog } from "../ui/Dialog";
 import { Field, Segmented, TextInput } from "../ui/Form";
 import styles from "./dialogs.module.css";
 
-const themeOptions: { value: Theme; label: string }[] = [
-  { value: "system", label: "跟随系统" },
-  { value: "light", label: "浅色" },
-  { value: "dark", label: "深色" },
+// Functions, not constants: the labels follow the current language.
+const themeOptions = (): { value: Theme; label: string }[] => [
+  { value: "system", label: t().theme.system },
+  { value: "light", label: t().theme.light },
+  { value: "dark", label: t().theme.dark },
+];
+
+// Language names stay in their own language, so a wrong pick is easy to undo.
+const languageOptions = (): { value: LanguageSetting; label: string }[] => [
+  { value: "auto", label: t().settings.languageAuto },
+  { value: "zh", label: "中文" },
+  { value: "en", label: "English" },
 ];
 
 const DEFAULT_MODEL = "deepseek-flash";
@@ -55,7 +64,7 @@ export function SettingsDialog() {
       if (res.error) setModelsNote({ ok: false, text: res.error });
       else {
         setModels(res.models ?? []);
-        setModelsNote({ ok: true, text: `网关上有 ${res.models?.length ?? 0} 个模型，可以在模型一栏选择` });
+        setModelsNote({ ok: true, text: t().settings.modelsFound(res.models?.length ?? 0) });
       }
     } catch (e) {
       setModelsNote({ ok: false, text: errorMessage(e) });
@@ -70,7 +79,7 @@ export function SettingsDialog() {
     try {
       await saveSettings({ ...form });
       setAIConfig(await api.ai.saveConfig({ ...ai }));
-      toast("设置已保存", "success");
+      toast(t().settings.saved, "success");
       close();
     } catch (err) {
       reportError(err);
@@ -80,22 +89,22 @@ export function SettingsDialog() {
   return (
     <Dialog
       open={settingsOpen()}
-      title="设置"
+      title={t().settings.title}
       width={520}
       onClose={close}
       footer={
         <>
           <span class={styles.grow} />
-          <Button onClick={close}>取消</Button>
+          <Button onClick={close}>{t().common.cancel}</Button>
           <Button variant="primary" type="submit" form="settings-form">
-            保存
+            {t().common.save}
           </Button>
         </>
       }
     >
       <Show when={settingsOpen()}>
         <form id="settings-form" class={styles.stack} onSubmit={save}>
-          <Field label="每个结果集最多保留的行数" hint="超出部分仍会由数据库返回并计数，但不会显示">
+          <Field label={t().settings.rowLimit} hint={t().settings.rowLimitHint}>
             <TextInput
               type="number"
               min="1"
@@ -105,7 +114,7 @@ export function SettingsDialog() {
               onInput={(e) => setForm("rowLimit", e.currentTarget.valueAsNumber || 0)}
             />
           </Field>
-          <Field label="查询超时（秒）" hint="0 表示不限制；超时后会在数据库端取消查询">
+          <Field label={t().settings.timeout} hint={t().settings.timeoutHint}>
             <TextInput
               type="number"
               min="0"
@@ -115,12 +124,15 @@ export function SettingsDialog() {
               onInput={(e) => setForm("timeoutSeconds", e.currentTarget.valueAsNumber || 0)}
             />
           </Field>
-          <Field label="主题">
-            <Segmented value={form.theme} options={themeOptions} onChange={(t) => setForm("theme", t)} />
+          <Field label={t().settings.theme}>
+            <Segmented value={form.theme} options={themeOptions()} onChange={(v) => setForm("theme", v)} />
+          </Field>
+          <Field label={t().settings.language}>
+            <Segmented value={form.language} options={languageOptions()} onChange={(v) => setForm("language", v)} />
           </Field>
 
           <h3 class={styles.section}>AI</h3>
-          <Field label="网关地址" hint="OpenAI 兼容的接口地址，请求发往 {地址}/v1/chat/completions">
+          <Field label={t().settings.endpoint} hint={t().settings.endpointHint}>
             <TextInput
               type="url"
               placeholder="https://api.deepseek.com"
@@ -128,11 +140,11 @@ export function SettingsDialog() {
               onInput={(e) => setAI("endpoint", e.currentTarget.value)}
             />
           </Field>
-          <Field label="API Key" hint="加密保存在本机，不会发给浏览器">
+          <Field label="API Key" hint={t().settings.apiKeyHint}>
             <TextInput
               type="password"
               autocomplete="off"
-              placeholder={hasKey() ? "已保存，留空则不修改" : "粘贴 API Key"}
+              placeholder={hasKey() ? t().settings.keySaved : t().settings.keyPaste}
               value={ai.apiKey ?? ""}
               onInput={(e) => setAI("apiKey", e.currentTarget.value || null)}
             />
@@ -144,15 +156,15 @@ export function SettingsDialog() {
               style={{ "align-self": "flex-start" }}
               onClick={() => setAI("apiKey", "")}
             >
-              删除已保存的 Key
+              {t().settings.deleteKey}
             </button>
           </Show>
           <Show when={hasKey() && ai.apiKey === ""}>
             <span class={styles.muted} style={{ "font-size": "var(--text-sm)" }}>
-              保存后会删除已保存的 Key
+              {t().settings.keyWillDelete}
             </span>
           </Show>
-          <Field label="模型">
+          <Field label={t().settings.model}>
             <div class={styles.inline}>
               <TextInput
                 list="ai-models"
@@ -164,7 +176,7 @@ export function SettingsDialog() {
                 <For each={models()}>{(m) => <option value={m} />}</For>
               </datalist>
               <Button onClick={fetchModels} disabled={loadingModels()}>
-                {loadingModels() ? "获取中…" : "获取列表"}
+                {loadingModels() ? t().settings.fetching : t().settings.fetchModels}
               </Button>
             </div>
           </Field>
@@ -176,12 +188,8 @@ export function SettingsDialog() {
             )}
           </Show>
           <Field
-            label="额外参数（JSON）"
-            hint={
-              isDeepSeek(ai.model)
-                ? "合并进每次请求。DeepSeek 模型留空 = 关闭思考模式（即占位符里的参数）"
-                : "合并进每次请求。留空 = 不加额外参数"
-            }
+            label={t().settings.extraBody}
+            hint={isDeepSeek(ai.model) ? t().settings.extraBodyDeepSeek : t().settings.extraBodyOther}
           >
             <textarea
               class={styles.json}

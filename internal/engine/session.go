@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	"sqloupe/internal/lang"
 )
 
 // ErrBusy is returned when a tab already has a batch running.
@@ -97,7 +99,7 @@ func (s *Session) Run(ctx context.Context, req Request) (Batch, error) {
 	c, err := s.acquire(ctx, req)
 	if err == nil {
 		if useErr := c.useDatabase(ctx, req.Database); useErr != nil {
-			err = databaseError(req.Database, useErr)
+			err = databaseError(ctx, req.Database, useErr)
 		}
 	}
 	if err == nil {
@@ -221,12 +223,12 @@ func (s *Session) connectionID() int64 {
 
 // databaseError says which database could not be selected; "" was a return
 // to the connection's default.
-func databaseError(name string, err error) *Error {
+func databaseError(ctx context.Context, name string, err error) *Error {
 	e := *asError(err)
 	if name == "" {
-		e.Message = "切回默认库失败：" + e.Message
+		e.Message = lang.Pick(ctx, "切回默认库失败：", "Could not return to the default database: ") + e.Message
 	} else {
-		e.Message = fmt.Sprintf("切换到 %s 失败：%s", name, e.Message)
+		e.Message = fmt.Sprintf(lang.Pick(ctx, "切换到 %s 失败：%s", "Could not switch to %s: %s"), name, e.Message)
 	}
 	return &e
 }

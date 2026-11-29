@@ -38,13 +38,13 @@ func (in *KnowledgeInput) Validate() error {
 	in.Content = strings.TrimSpace(in.Content)
 	switch {
 	case in.Topic == "":
-		return &ValidationError{"topic is required"}
+		return &ValidationError{Msg: "topic is required"}
 	case utf8.RuneCountInString(in.Topic) > maxTopicChars:
-		return &ValidationError{"topic is too long (at most 100 characters)"}
+		return &ValidationError{Msg: "topic is too long (at most 100 characters)"}
 	case in.Content == "":
-		return &ValidationError{"content is required"}
+		return &ValidationError{Msg: "content is required"}
 	case utf8.RuneCountInString(in.Content) > maxContentChars:
-		return &ValidationError{"content is too long (at most 8000 characters)"}
+		return &ValidationError{Msg: "content is too long (at most 8000 characters)"}
 	}
 	return nil
 }
@@ -71,7 +71,7 @@ func (s *Store) ListKnowledge(ctx context.Context, connectionID int64) ([]Knowle
 }
 
 // ErrKnowledgeFull is returned when a connection has maxKnowledge entries.
-var ErrKnowledgeFull = &ValidationError{"the knowledge base is full (500 entries): merge or delete entries first"}
+var ErrKnowledgeFull = &ValidationError{Msg: "the knowledge base is full (500 entries): merge or delete entries first"}
 
 // SaveKnowledge adds an entry, or replaces the one with in.ID.
 func (s *Store) SaveKnowledge(ctx context.Context, connectionID int64, in KnowledgeInput) (Knowledge, error) {

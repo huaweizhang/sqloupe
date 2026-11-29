@@ -3,6 +3,7 @@ import { createEffect, createMemo, createSignal, For, on } from "solid-js";
 import type { Cell, Column } from "../../api/types";
 import { toast } from "../../state/toast";
 import { ValueViewer } from "./ValueViewer";
+import { t } from "../../i18n";
 import styles from "./ResultGrid.module.css";
 
 const ROW_HEIGHT = 26;
@@ -74,7 +75,7 @@ export function ResultGrid(props: { columns: Column[]; rows: Cell[][] }) {
     const p = selected();
     if (!p) return;
     await navigator.clipboard.writeText(cell(p) ?? "");
-    toast("已复制单元格", "success");
+    toast(t().results.cellCopied, "success");
   };
 
   const onKeyDown = (e: KeyboardEvent) => {

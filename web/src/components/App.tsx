@@ -10,6 +10,7 @@ import { setEditingConnection } from "../state/ui";
 import { Button } from "./ui/Button";
 import { Toasts } from "./ui/Toasts";
 import { Workspace } from "./workspace/Workspace";
+import { t } from "../i18n";
 import styles from "./App.module.css";
 
 export function App() {
@@ -51,9 +52,9 @@ function NoConnection() {
   return (
     <div class={styles.empty}>
       <Show when={state.ready}>
-        <p>查询属于连接：先新建一个连接</p>
+        <p>{t().app.noConnection}</p>
         <Button variant="primary" onClick={() => setEditingConnection(null)}>
-          <Plus /> 新建连接
+          <Plus /> {t().app.newConnection}
         </Button>
       </Show>
     </div>

@@ -41,6 +41,17 @@ describe("a chat kept to the selected database", () => {
     expect(asks("sa_csfoo 表")).toBe(false);
   });
 
+  it("understands the request in English too", () => {
+    const asks = (text: string) => asksAcrossDatabases([text], all, "sales");
+    expect(asks("find Zhang San's bank card number")).toBe(false);
+    expect(asks("search across all databases")).toBe(true);
+    expect(asks("a cross-database query")).toBe(true);
+    expect(asks("check the other schemas too")).toBe(true);
+    expect(asks("is it in another database?")).toBe(true);
+    // "database" alone is not a request to widen the scope.
+    expect(asks("which database table holds orders")).toBe(false);
+  });
+
   it("searches, lists and describes only it", () => {
     const search = runTool("search_schema", '{"keywords":["bank"]}', env());
     expect(search.result).toContain("sales.sa_customer_bank_card");

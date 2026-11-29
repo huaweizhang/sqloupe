@@ -12,6 +12,10 @@ import type {
   Tab,
   TabPatch,
 } from "./types";
+import { lang } from "../i18n";
+
+/** Headers of every API request. The language picks the language of server messages. */
+const headers = () => ({ "Content-Type": "application/json", "Accept-Language": lang() });
 
 export class ApiError extends Error {
   constructor(
@@ -26,7 +30,7 @@ async function request<T>(method: string, path: string, body?: unknown, init?: R
   const res = await fetch(path, {
     method,
     // Every request declares JSON: the server refuses API writes that do not.
-    headers: { "Content-Type": "application/json" },
+    headers: headers(),
     body: body === undefined ? undefined : JSON.stringify(body),
     ...init,
   });
@@ -90,7 +94,7 @@ export const api = {
     chat: async (tabId: number, body: ChatRequest, signal: AbortSignal): Promise<Response> => {
       const res = await fetch(`/api/tabs/${tabId}/ai/chat`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: headers(),
         body: JSON.stringify(body),
         signal,
       });

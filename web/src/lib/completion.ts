@@ -2,6 +2,7 @@ import type { Completion } from "@codemirror/autocomplete";
 import type { SQLNamespace } from "@codemirror/lang-sql";
 import type { Catalog, Driver } from "../api/types";
 import { quoteIdent } from "./sql-ident";
+import { t } from "../i18n";
 
 const cache = new WeakMap<Catalog, SQLNamespace>();
 
@@ -26,7 +27,7 @@ export function catalogNamespace(catalog: Catalog, driver: Driver): SQLNamespace
         self: item(
           table.name,
           table.kind === "view" ? "type" : "class",
-          table.kind === "view" ? "视图" : "表",
+          table.kind === "view" ? t().completion.view : t().completion.table,
           0,
           table.comment,
         ),
@@ -34,7 +35,7 @@ export function catalogNamespace(catalog: Catalog, driver: Driver): SQLNamespace
       };
     }
     namespace[key(schema.name)] = {
-      self: item(schema.name, "namespace", driver === "mysql" ? "数据库" : "schema"),
+      self: item(schema.name, "namespace", driver === "mysql" ? t().completion.database : t().completion.schema),
       children: tables,
     };
   }

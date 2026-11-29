@@ -1,3 +1,5 @@
+import { t } from "../i18n";
+
 /**
  * The most an editor may hold after a drop, in UTF-8. The text is saved with
  * its tab and sent twice on every run (the statements plus the script as
@@ -8,10 +10,10 @@ export const MAX_TEXT_FILE_BYTES = 3 * 1024 * 1024;
 /** Reads a file as text: UTF-8, UTF-16 with a byte-order mark, or GB18030 (GBK). */
 export async function readTextFile(file: File): Promise<string> {
   if (file.size > MAX_TEXT_FILE_BYTES) {
-    throw new Error(`${file.name} 太大（${formatSize(file.size)}），最多 ${formatSize(MAX_TEXT_FILE_BYTES)}`);
+    throw new Error(t().editor.fileTooBig(file.name, formatSize(file.size), formatSize(MAX_TEXT_FILE_BYTES)));
   }
   const text = decodeText(new Uint8Array(await file.arrayBuffer()));
-  if (text === undefined) throw new Error(`${file.name} 不是文本文件`);
+  if (text === undefined) throw new Error(t().editor.notText(file.name));
   return text;
 }
 

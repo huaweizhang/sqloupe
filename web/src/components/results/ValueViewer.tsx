@@ -5,6 +5,7 @@ import { formatCount } from "../../lib/format";
 import { toast } from "../../state/toast";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
+import { t } from "../../i18n";
 import styles from "./ValueViewer.module.css";
 
 interface ValueViewerProps {
@@ -31,7 +32,7 @@ export function ValueViewer(props: ValueViewerProps) {
 
   const copy = async () => {
     await navigator.clipboard.writeText(value() ?? "");
-    toast("已复制", "success");
+    toast(t().common.copied, "success");
   };
 
   return (
@@ -43,10 +44,10 @@ export function ValueViewer(props: ValueViewerProps) {
       footer={
         <>
           <span class={styles.meta}>
-            {column()?.type} · {value() === null ? "NULL" : `${formatCount(value()!.length)} 字符`}
+            {column()?.type} · {value() === null ? "NULL" : t().results.characters(formatCount(value()!.length))}
           </span>
           <Button variant="primary" onClick={copy}>
-            <Copy /> 复制
+            <Copy /> {t().common.copy}
           </Button>
         </>
       }

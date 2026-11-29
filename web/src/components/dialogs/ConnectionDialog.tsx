@@ -11,14 +11,15 @@ import { editingConnection, setEditingConnection } from "../../state/ui";
 import { Button, Spinner } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { Field, Segmented, Select, TextInput, Toggle } from "../ui/Form";
+import { t } from "../../i18n";
 import styles from "./dialogs.module.css";
 
-const tlsModes: { value: TLSMode; label: string }[] = [
-  { value: "prefer", label: "优先加密（prefer）" },
-  { value: "disable", label: "不加密（disable）" },
-  { value: "require", label: "必须加密，不校验证书（require）" },
-  { value: "verify-full", label: "加密并校验证书（verify-full）" },
-];
+// A function, not a constant: the labels follow the current language.
+const tlsModes = (): { value: TLSMode; label: string }[] =>
+  (["prefer", "disable", "require", "verify-full"] as const).map((value) => ({
+    value,
+    label: t().connectionDialog.tls[value],
+  }));
 
 const drivers = (Object.keys(driverLabel) as Driver[]).map((d) => ({ value: d, label: driverLabel[d] }));
 
@@ -90,7 +91,7 @@ function ConnectionForm(props: { connection?: Connection; onClose: () => void })
     setSaving(true);
     try {
       await saveConnection(input(), editing?.id);
-      toast(editing ? "连接已更新" : "连接已保存", "success");
+      toast(editing ? t().connectionDialog.updated : t().connectionDialog.saved, "success");
       props.onClose();
     } catch (err) {
       reportError(err);
@@ -102,7 +103,7 @@ function ConnectionForm(props: { connection?: Connection; onClose: () => void })
   // Its tabs go with it, and the SQL in them.
   const deletePrompt = () => {
     const queries = editing ? connectionTabs(editing.id).length : 0;
-    return queries > 0 ? `连同 ${queries} 个查询一起删除？` : "确认删除？";
+    return queries > 0 ? t().connectionDialog.deleteWithQueries(queries) : t().connectionDialog.confirmDelete;
   };
 
   const remove = async () => {
@@ -113,7 +114,7 @@ function ConnectionForm(props: { connection?: Connection; onClose: () => void })
     }
     try {
       await deleteConnection(editing!.id);
-      toast("连接已删除");
+      toast(t().connectionDialog.deleted);
       props.onClose();
     } catch (err) {
       reportError(err);
@@ -123,14 +124,14 @@ function ConnectionForm(props: { connection?: Connection; onClose: () => void })
   return (
     <Dialog
       open
-      title={editing ? "编辑连接" : "新建连接"}
+      title={editing ? t().connectionDialog.editTitle : t().connectionDialog.newTitle}
       width={560}
       onClose={props.onClose}
       footer={
         <>
           <Show when={editing}>
             <Button variant="danger" onClick={remove}>
-              {confirmDelete() ? deletePrompt() : "删除"}
+              {confirmDelete() ? deletePrompt() : t().common.delete}
             </Button>
           </Show>
           <span class={styles.grow} />
@@ -138,20 +139,20 @@ function ConnectionForm(props: { connection?: Connection; onClose: () => void })
             <Show when={testing()}>
               <Spinner />
             </Show>
-            测试连接
+            {t().connectionDialog.test}
           </Button>
           <Button variant="primary" type="submit" form="connection-form" disabled={saving()}>
-            保存
+            {t().common.save}
           </Button>
         </>
       }
     >
       <form id="connection-form" class={styles.grid} onSubmit={save}>
-        <Field label="类型" style={{ "grid-column": "1 / -1" }}>
+        <Field label={t().connectionDialog.type} style={{ "grid-column": "1 / -1" }}>
           <Segmented value={form.driver} options={drivers} onChange={changeDriver} />
         </Field>
 
-        <Field label="名称" style={{ "grid-column": "1 / -1" }}>
+        <Field label={t().connectionDialog.name} style={{ "grid-column": "1 / -1" }}>
           <TextInput
             value={form.name}
             placeholder={`${form.host}:${form.port}`}
@@ -160,10 +161,10 @@ function ConnectionForm(props: { connection?: Connection; onClose: () => void })
           />
         </Field>
 
-        <Field label="主机">
+        <Field label={t().connectionDialog.host}>
           <TextInput value={form.host} required onInput={(e) => setForm("host", e.currentTarget.value)} />
         </Field>
-        <Field label="端口">
+        <Field label={t().connectionDialog.port}>
           <TextInput
             type="number"
             min="1"
@@ -174,13 +175,17 @@ function ConnectionForm(props: { connection?: Connection; onClose: () => void })
           />
         </Field>
 
-        <Field label="用户名">
+        <Field label={t().connectionDialog.username}>
           <TextInput value={form.username} onInput={(e) => setForm("username", e.currentTarget.value)} />
         </Field>
         <Field
-          label="密码"
+          label={t().connectionDialog.password}
           hint={
-            editing?.hasPassword ? (clearPassword() ? "保存后将清除已保存的密码" : "留空则保持已保存的密码") : undefined
+            editing?.hasPassword
+              ? clearPassword()
+                ? t().connectionDialog.passwordWillClear
+                : t().connectionDialog.passwordKeep
+              : undefined
           }
         >
           <TextInput
@@ -195,16 +200,19 @@ function ConnectionForm(props: { connection?: Connection; onClose: () => void })
           />
         </Field>
 
-        <Field label="数据库" hint={form.driver === "postgres" ? "留空则使用与用户名同名的库" : undefined}>
+        <Field
+          label={t().connectionDialog.database}
+          hint={form.driver === "postgres" ? t().connectionDialog.databaseHint : undefined}
+        >
           <TextInput value={form.database} onInput={(e) => setForm("database", e.currentTarget.value)} />
         </Field>
         <Field label="TLS">
           <Select value={form.tls} onChange={(e) => setForm("tls", e.currentTarget.value as TLSMode)}>
-            <For each={tlsModes}>{(m) => <option value={m.value}>{m.label}</option>}</For>
+            <For each={tlsModes()}>{(m) => <option value={m.value}>{m.label}</option>}</For>
           </Select>
         </Field>
 
-        <Field label="颜色标记" style={{ "grid-column": "1 / -1" }}>
+        <Field label={t().connectionDialog.color} style={{ "grid-column": "1 / -1" }}>
           <div class={styles.swatches} role="radiogroup">
             <For each={connectionColors}>
               {(color) => (
@@ -225,11 +233,11 @@ function ConnectionForm(props: { connection?: Connection; onClose: () => void })
 
         <div class={styles.options}>
           <Toggle checked={form.readOnly} onChange={(v) => setForm("readOnly", v)}>
-            只读连接 <span class={styles.muted}>— 会话默认只读，防止误写</span>
+            {t().connectionDialog.readOnly} <span class={styles.muted}>{t().connectionDialog.readOnlyHint}</span>
           </Toggle>
           <Show when={editing?.hasPassword && !password()}>
             <button type="button" class={styles.link} onClick={() => setClearPassword(!clearPassword())}>
-              {clearPassword() ? "保留已保存的密码" : "清除已保存的密码"}
+              {clearPassword() ? t().connectionDialog.keepPassword : t().connectionDialog.clearPassword}
             </button>
           </Show>
         </div>
@@ -241,7 +249,9 @@ function ConnectionForm(props: { connection?: Connection; onClose: () => void })
             <Show when={result().ok} fallback={<CircleX />}>
               <CircleCheck />
             </Show>
-            <span>{result().ok ? `连接成功 · ${result().serverVersion}` : result().error?.message}</span>
+            <span>
+              {result().ok ? t().connectionDialog.connected(result().serverVersion!) : result().error?.message}
+            </span>
           </div>
         )}
       </Show>

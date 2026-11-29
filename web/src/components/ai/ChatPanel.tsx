@@ -31,9 +31,8 @@ import { reportError } from "../../state/toast";
 import { chatFocus, setSettingsOpen, toggleChat } from "../../state/ui";
 import { Button, IconButton } from "../ui/Button";
 import { KnowledgeDialog } from "./KnowledgeDialog";
+import { t } from "../../i18n";
 import styles from "./ChatPanel.module.css";
-
-const EXAMPLES = ["统计最近 7 天每天的订单数", "解释一下编辑器里的这条 SQL", "把选中的查询改成按用户分组"];
 
 /** The AI chat of a tab, beside its editor. */
 export function ChatPanel(props: { tab: Tab }) {
@@ -83,30 +82,30 @@ export function ChatPanel(props: { tab: Tab }) {
   const configured = () => aiConfig()?.hasKey;
 
   return (
-    <aside class={styles.panel} aria-label="AI 对话">
+    <aside class={styles.panel} aria-label={t().chat.panel}>
       <header class={styles.header}>
         <Sparkles class={styles.headerIcon} />
         <span class={styles.title}>AI</span>
         <Show when={aiConfig()}>
-          <span class={styles.model} title="在设置里更换模型">
+          <span class={styles.model} title={t().chat.changeModel}>
             {aiConfig()!.model}
           </span>
         </Show>
         <span class={styles.grow} />
         <IconButton
-          title={`知识库（${knowledgeOf(props.tab.connectionId)?.length ?? 0} 条）`}
+          title={t().chat.knowledge(knowledgeOf(props.tab.connectionId)?.length ?? 0)}
           onClick={() => setKbOpen(true)}
         >
           <BookOpen />
         </IconButton>
         <IconButton
-          title="清空对话"
+          title={t().chat.clear}
           disabled={chat().busy || chat().turns.length === 0}
           onClick={() => clearChat(props.tab.id).catch(reportError)}
         >
           <Trash />
         </IconButton>
-        <IconButton title="收起（⌘I）" onClick={() => toggleChat(false)}>
+        <IconButton title={t().chat.collapse} onClick={() => toggleChat(false)}>
           <PanelRightClose />
         </IconButton>
       </header>
@@ -119,17 +118,17 @@ export function ChatPanel(props: { tab: Tab }) {
         <Switch>
           <Match when={aiConfig() && !configured()}>
             <div class={styles.empty}>
-              <p>还没有配置 AI。</p>
+              <p>{t().chat.notConfigured}</p>
               <button type="button" class={styles.link} onClick={() => setSettingsOpen(true)}>
-                在设置里填写 API Key
+                {t().chat.configure}
               </button>
             </div>
           </Match>
           <Match when={chat().turns.length === 0}>
             <div class={styles.empty}>
-              <p>描述你想要的查询，AI 会直接写进左边的编辑器。</p>
+              <p>{t().chat.intro}</p>
               <ul class={styles.examples}>
-                <For each={EXAMPLES}>
+                <For each={t().chat.examples}>
                   {(example) => (
                     <li>
                       <button
@@ -158,16 +157,16 @@ export function ChatPanel(props: { tab: Tab }) {
           <CircleX />
           <span>{chat().error}</span>
           <button type="button" class={styles.link} onClick={() => dismissChatError(props.tab.id)}>
-            知道了
+            {t().chat.gotIt}
           </button>
         </div>
       </Show>
 
       <Show when={chat().confirm && !chat().busy}>
         <div class={styles.confirm} role="status">
-          <span>刚才执行的查询，结果对吗？对的话 AI 会把用到的知识记进知识库，下次直接参考。</span>
+          <span>{t().chat.confirmQuestion}</span>
           <Button size="sm" variant="primary" onClick={() => confirmResult(props.tab.id)}>
-            对，记下来
+            {t().chat.confirmYes}
           </Button>
           <Button
             size="sm"
@@ -176,7 +175,7 @@ export function ChatPanel(props: { tab: Tab }) {
               input.focus();
             }}
           >
-            不对
+            {t().chat.confirmNo}
           </Button>
         </div>
       </Show>
@@ -195,7 +194,7 @@ export function ChatPanel(props: { tab: Tab }) {
         <textarea
           ref={input}
           rows={3}
-          placeholder="让 AI 写或改 SQL…  ↵ 发送，⇧↵ 换行"
+          placeholder={t().chat.placeholder}
           value={chat().draft}
           disabled={!configured()}
           onInput={(e) => setDraft(props.tab.id, e.currentTarget.value)}
@@ -210,7 +209,7 @@ export function ChatPanel(props: { tab: Tab }) {
           when={chat().busy}
           fallback={
             <IconButton
-              title="发送（↵）"
+              title={t().chat.send}
               type="submit"
               class={styles.send}
               disabled={!configured() || !chat().draft.trim()}
@@ -219,7 +218,7 @@ export function ChatPanel(props: { tab: Tab }) {
             </IconButton>
           }
         >
-          <IconButton title="停止" class={styles.stop} onClick={() => stopChat(props.tab.id)}>
+          <IconButton title={t().common.stop} class={styles.stop} onClick={() => stopChat(props.tab.id)}>
             <Square />
           </IconButton>
         </Show>
@@ -235,11 +234,11 @@ function Turn(props: { turn: ChatTurn }) {
         <For each={props.turn.parts}>{(part) => <Part part={part} />}</For>
         <Show when={props.turn.streaming && !props.turn.parts?.length}>
           <span class={styles.thinking}>
-            <LoaderCircle /> 思考中…
+            <LoaderCircle /> {t().chat.thinking}
           </span>
         </Show>
         <Show when={props.turn.stopped}>
-          <span class={styles.stopped}>已停止</span>
+          <span class={styles.stopped}>{t().chat.stopped}</span>
         </Show>
         <Show when={props.turn.error}>
           <p class={styles.error}>{props.turn.error}</p>

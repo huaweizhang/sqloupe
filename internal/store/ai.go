@@ -53,10 +53,10 @@ func (in *AIConfigInput) Validate() error {
 	}
 	u, err := url.Parse(in.Endpoint)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return &ValidationError{"地址必须是 http:// 或 https:// 开头的 URL"}
+		return &ValidationError{Msg: "the address must be an http:// or https:// URL", Zh: "地址必须是 http:// 或 https:// 开头的 URL"}
 	}
 	if _, err := ai.ParseExtraBody(in.ExtraBody, in.Model); err != nil {
-		return &ValidationError{err.Error()}
+		return &ValidationError{Msg: err.Error(), Zh: "额外参数必须是一个 JSON 对象"}
 	}
 	return nil
 }

@@ -26,6 +26,7 @@ import {
   withDelimiter,
   type Script,
 } from "../../lib/split-sql";
+import { lang, t } from "../../i18n";
 import type { EditorSnapshot } from "../../lib/ai-context";
 import { applyChange, type EditorChange } from "../../lib/ai-tools";
 import { baseName, formatSize, MAX_TEXT_FILE_BYTES, readTextFile } from "../../lib/text-file";
@@ -47,6 +48,9 @@ interface SqlEditorProps {
 }
 
 const language = new Compartment();
+// Reconfigured on a language switch: CodeMirror reads the text only once.
+const hint = new Compartment();
+const hintText = () => placeholder(t().editor.placeholder);
 
 // One EditorState per tab, so undo history and selection survive tab switches.
 const tabStates = new Map<number, EditorState>();
@@ -116,7 +120,7 @@ export function SqlEditor(props: SqlEditorProps) {
         autocompletion({ icons: false }),
         highlightActiveLine(),
         highlightSelectionMatches(),
-        placeholder("输入 SQL…    ⌘↵ 运行当前语句   ⇧⌘↵ 运行全部"),
+        hint.of(hintText()),
         language.of(sqlLanguage(props.driver, props.catalog, props.defaultSchema)),
         Prec.highest(
           keymap.of([
@@ -175,7 +179,7 @@ export function SqlEditor(props: SqlEditorProps) {
     const tabId = shownTab;
     const total = files.reduce((sum, f) => sum + f.size, 0);
     if (total > MAX_TEXT_FILE_BYTES) {
-      reportError(`文件太大（${formatSize(total)}），最多 ${formatSize(MAX_TEXT_FILE_BYTES)}`);
+      reportError(t().editor.tooBig(formatSize(total), formatSize(MAX_TEXT_FILE_BYTES)));
       return;
     }
     let texts: string[];
@@ -189,11 +193,11 @@ export function SqlEditor(props: SqlEditorProps) {
 
     const wasEmpty = view.state.doc.length === 0;
     const pos = Math.min(view.posAtCoords({ x: event.clientX, y: event.clientY }, false), view.state.doc.length);
-    const insert = texts.map((t) => (t.endsWith("\n") ? t : `${t}\n`)).join(files.length > 1 ? "\n" : "");
+    const insert = texts.map((text) => (text.endsWith("\n") ? text : `${text}\n`)).join(files.length > 1 ? "\n" : "");
     // Decoding GBK grows it, and the tab may hold text already.
     const size = utf8Length(view.state.doc.toString()) + utf8Length(insert);
     if (size > MAX_TEXT_FILE_BYTES) {
-      reportError(`拖入后编辑器内容会达到 ${formatSize(size)}，最多 ${formatSize(MAX_TEXT_FILE_BYTES)}`);
+      reportError(t().editor.dropTooBig(formatSize(size), formatSize(MAX_TEXT_FILE_BYTES)));
       return;
     }
     view.dispatch({
@@ -251,7 +255,10 @@ export function SqlEditor(props: SqlEditorProps) {
         live = { view, tabId };
         // A saved state may predate a change of the tab's connection type.
         view.dispatch({
-          effects: language.reconfigure(sqlLanguage(props.driver, props.catalog, props.defaultSchema)),
+          effects: [
+            language.reconfigure(sqlLanguage(props.driver, props.catalog, props.defaultSchema)),
+            hint.reconfigure(hintText()),
+          ],
         });
         view.focus();
       },
@@ -261,9 +268,12 @@ export function SqlEditor(props: SqlEditorProps) {
 
   createEffect(
     on(
-      [() => props.driver, () => props.catalog, () => props.defaultSchema],
+      // The language too: completion labels and the placeholder are translated.
+      [() => props.driver, () => props.catalog, () => props.defaultSchema, lang],
       ([driver, catalog, defaultSchema]) =>
-        view.dispatch({ effects: language.reconfigure(sqlLanguage(driver, catalog, defaultSchema)) }),
+        view.dispatch({
+          effects: [language.reconfigure(sqlLanguage(driver, catalog, defaultSchema)), hint.reconfigure(hintText())],
+        }),
       { defer: true },
     ),
   );

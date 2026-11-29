@@ -15,6 +15,7 @@ import { activeTab, openAndRun } from "../../state/app";
 import { catalogOf, ensureCatalog, loadCatalog } from "../../state/catalog";
 import { reportError, toast } from "../../state/toast";
 import { Button, IconButton } from "../ui/Button";
+import { t } from "../../i18n";
 import styles from "./SchemaTree.module.css";
 
 const PREVIEW_ROWS = 100;
@@ -46,15 +47,15 @@ export function SchemaTree(props: { connection: Connection }) {
                 <Search />
                 <input
                   type="search"
-                  placeholder="筛选表名"
-                  aria-label={`筛选 ${props.connection.name} 的表名`}
+                  placeholder={t().schema.filterPlaceholder}
+                  aria-label={t().schema.filterLabel(props.connection.name)}
                   spellcheck={false}
                   value={filter()}
                   onInput={(e) => setFilter(e.currentTarget.value)}
                 />
               </div>
               <Show when={catalogState()?.error}>
-                <p class={styles.error}>刷新失败：{catalogState()!.error}</p>
+                <p class={styles.error}>{t().schema.refreshFailed(catalogState()!.error!)}</p>
               </Show>
               <Schemas catalog={catalog()} connection={props.connection} filter={filter().trim().toLowerCase()} />
             </>
@@ -65,13 +66,13 @@ export function SchemaTree(props: { connection: Connection }) {
             <div class={styles.empty}>
               <p class={styles.error}>{error()}</p>
               <Button size="sm" onClick={() => loadCatalog(props.connection.id)}>
-                重试
+                {t().common.retry}
               </Button>
             </div>
           )}
         </Match>
         <Match when={true}>
-          <p class={styles.empty}>加载中…</p>
+          <p class={styles.empty}>{t().common.loading}</p>
         </Match>
       </Switch>
     </div>
@@ -83,7 +84,7 @@ function Schemas(props: { catalog: Catalog; connection: Connection; filter: stri
     const f = props.filter;
     if (!f) return props.catalog.schemas;
     return props.catalog.schemas
-      .map((s) => ({ ...s, tables: s.tables.filter((t) => t.name.toLowerCase().includes(f)) }))
+      .map((s) => ({ ...s, tables: s.tables.filter((table) => table.name.toLowerCase().includes(f)) }))
       .filter((s) => s.tables.length > 0);
   });
   const single = () => props.catalog.schemas.length === 1;
@@ -91,7 +92,7 @@ function Schemas(props: { catalog: Catalog; connection: Connection; filter: stri
   return (
     <Show
       when={visible().length > 0}
-      fallback={<p class={styles.empty}>{props.filter ? "没有匹配的表" : "没有可见的表"}</p>}
+      fallback={<p class={styles.empty}>{props.filter ? t().schema.noMatch : t().schema.noTables}</p>}
     >
       <ul class={styles.list} role="tree">
         <For each={visible()}>
@@ -107,7 +108,7 @@ function Schemas(props: { catalog: Catalog; connection: Connection; filter: stri
         </For>
       </ul>
       <Show when={props.catalog.truncated}>
-        <p class={styles.note}>表太多，只加载了一部分列</p>
+        <p class={styles.note}>{t().schema.partial}</p>
       </Show>
     </Show>
   );
@@ -169,7 +170,7 @@ function TableNode(props: { table: CatalogTable; schema: string; catalog: Catalo
   const copyName = async () => {
     const name = nameIn(activeTab()?.database || props.catalog.defaultSchema);
     await navigator.clipboard.writeText(name);
-    toast(`已复制 ${name}`, "success");
+    toast(t().schema.copiedName(name), "success");
   };
 
   return (
@@ -182,17 +183,17 @@ function TableNode(props: { table: CatalogTable; schema: string; catalog: Catalo
         <span
           class={styles.name}
           title={
-            (props.table.kind === "view" ? `${props.table.name}（视图）` : props.table.name) +
+            (props.table.kind === "view" ? t().schema.view(props.table.name) : props.table.name) +
             (props.table.comment ? `\n${props.table.comment}` : "")
           }
         >
           {props.table.name}
         </span>
         <span class={styles.actions} onClick={(e) => e.stopPropagation()}>
-          <IconButton title={`在新标签页查看前 ${PREVIEW_ROWS} 行`} onClick={preview}>
+          <IconButton title={t().schema.preview(PREVIEW_ROWS)} onClick={preview}>
             <Play />
           </IconButton>
-          <IconButton title="复制名称" onClick={copyName}>
+          <IconButton title={t().schema.copyName} onClick={copyName}>
             <Copy />
           </IconButton>
         </span>
@@ -204,7 +205,7 @@ function TableNode(props: { table: CatalogTable; schema: string; catalog: Catalo
               <li
                 role="treeitem"
                 class={`${styles.row} ${styles.level2} ${styles.column}`}
-                title={`${column.name} ${column.type}${column.notNull ? " NOT NULL" : ""}${column.primaryKey ? "（主键）" : ""}${column.comment ? `\n${column.comment}` : ""}`}
+                title={`${column.name} ${column.type}${column.notNull ? " NOT NULL" : ""}${column.primaryKey ? t().schema.primaryKey : ""}${column.comment ? `\n${column.comment}` : ""}`}
               >
                 <Show when={column.primaryKey} fallback={<span class={styles.icon} />}>
                   <KeyRound class={`${styles.icon} ${styles.key}`} />

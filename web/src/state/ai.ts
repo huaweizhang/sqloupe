@@ -2,6 +2,7 @@ import { createSignal } from "solid-js";
 import { createStore, produce } from "solid-js/store";
 import { api, ApiError, type ChatRequest } from "../api/client";
 import type { AIConfig, AIMessage, Catalog, ChatEvent, Knowledge, ToolCall } from "../api/types";
+import { lang, t } from "../i18n";
 import { asksAcrossDatabases, databaseContext, scopeCatalog, userContent, type LastError } from "../lib/ai-context";
 import {
   confirmedContent,
@@ -103,7 +104,7 @@ export function turnsFrom(messages: AIMessage[]): ChatTurn[] {
       const part = tools.get(m.toolCallId ?? "");
       if (part) {
         part.status = m.content.startsWith(ERROR_PREFIX) ? "error" : m.content.includes(NAMES_MISSING) ? "warn" : "ok";
-        part.note = part.status === "error" ? `${toolLabel(part.name)}失败` : doneNote(part.name, m.content);
+        part.note = part.status === "error" ? t().tools.failed(toolLabel(part.name)) : doneNote(part.name, m.content);
       }
       continue;
     }
@@ -116,7 +117,13 @@ export function turnsFrom(messages: AIMessage[]): ChatTurn[] {
     for (const call of m.toolCalls ?? []) {
       // Until its result shows up, a call counts as never run.
       const name = call.function.name;
-      const part: ToolPart = { kind: "tool", key: call.id, name, status: "error", note: `${toolLabel(name)}：未执行` };
+      const part: ToolPart = {
+        kind: "tool",
+        key: call.id,
+        name,
+        status: "error",
+        note: t().tools.notRun(toolLabel(name)),
+      };
       tools.set(call.id, part);
       turn.parts!.push(part);
     }
@@ -124,12 +131,15 @@ export function turnsFrom(messages: AIMessage[]): ChatTurn[] {
   return turns;
 }
 
-/** A short note for a finished tool call of a reloaded chat. */
+/**
+ * A short note for a finished tool call of a reloaded chat. Only the result
+ * the model saw is stored, and it is in Chinese: its first line is the note
+ * in Chinese, while English shows the tool's name.
+ */
 function doneNote(name: string, result: string): string {
-  const first = result.split("\n")[0];
-  if (name === "write_sql" || name === "edit_sql")
-    return first.replace(/。$/, "") + (result.includes(NAMES_MISSING) ? "；有名称在表结构里找不到" : "");
-  return toolLabel(name);
+  if (name !== "write_sql" && name !== "edit_sql") return toolLabel(name);
+  const missing = result.includes(NAMES_MISSING) ? t().tools.someNamesMissing : "";
+  return (lang() === "zh" ? result.split("\n")[0].replace(/。$/, "") : toolLabel(name)) + missing;
 }
 
 // Requests to the model per message. A large database takes a search, a look
@@ -191,9 +201,7 @@ export async function sendMessage(tabId: number, text: string, confirmed?: Confi
     if (!catalogOf(conn.id)?.catalog) await loadCatalog(conn.id);
     const loaded = catalogOf(conn.id);
     if (!loaded?.catalog) {
-      takeBack(
-        `表结构没有加载成功${loaded?.error ? `（${loaded.error}）` : ""}，AI 需要它才能写对 SQL。请在左侧刷新结构后再发送。`,
-      );
+      takeBack(t().chat.catalogMissing(loaded?.error ?? ""));
       return;
     }
     const scope = scopeOf(tabId, loaded.catalog);
@@ -218,13 +226,13 @@ export async function sendMessage(tabId: number, text: string, confirmed?: Confi
         // On the first request, text may have streamed before the error; the
         // server kept none of it.
         if (round === 0) takeBack(reply.error);
-        else edit((t) => (t.error = reply.error));
+        else edit((turn) => (turn.error = reply.error));
         return;
       }
       const calls = reply.toolCalls ?? [];
       if (calls.length === 0) return;
       if (round + 1 >= MAX_ROUNDS) {
-        edit((t) => (t.error = `连续调用工具超过 ${MAX_ROUNDS} 次，已停止。`));
+        edit((turn) => (turn.error = t().chat.tooManyRounds(MAX_ROUNDS)));
         return;
       }
       // In order: a later call may depend on an earlier one (edit after write).
@@ -235,21 +243,21 @@ export async function sendMessage(tabId: number, text: string, confirmed?: Confi
     }
   } catch (e) {
     if (controller.signal.aborted) {
-      edit((t) => (t.stopped = true));
+      edit((turn) => (turn.stopped = true));
     } else if (round === 0 && e instanceof ApiError) {
       takeBack(e.message); // refused before anything was kept
     } else {
-      edit((t) => (t.error = errorMessage(e)));
+      edit((turn) => (turn.error = errorMessage(e)));
     }
   } finally {
     controllers.delete(tabId);
     if (chats[tabId].turns[turnIndex]?.role === "assistant")
-      edit((t) => {
-        t.streaming = false;
+      edit((turn) => {
+        turn.streaming = false;
         // Calls announced while streaming but never run.
-        for (const p of t.parts ?? [])
+        for (const p of turn.parts ?? [])
           if (p.kind === "tool" && p.status === "running")
-            Object.assign(p, { status: "error", note: `${toolLabel(p.name)}：未执行` });
+            Object.assign(p, { status: "error", note: t().tools.notRun(toolLabel(p.name)) });
       });
     setChats(tabId, "busy", false);
   }
@@ -283,9 +291,9 @@ async function playReply(
       if (ev.tool?.name) {
         const key = `${round}:${ev.tool.index}`;
         const name = ev.tool.name;
-        edit((t) => {
-          if (!t.parts!.some((p) => p.kind === "tool" && p.key === key))
-            t.parts!.push({ kind: "tool", key, name, status: "running", note: `正在${toolLabel(name)}…` });
+        edit((turn) => {
+          if (!turn.parts!.some((p) => p.kind === "tool" && p.key === key))
+            turn.parts!.push({ kind: "tool", key, name, status: "running", note: t().tools.running(toolLabel(name)) });
         });
       }
     } else if (ev.type === "done") {
@@ -294,7 +302,7 @@ async function playReply(
       outcome = { error: ev.message };
     }
   });
-  return outcome ?? { error: "与服务的连接中断了，回答不完整。" };
+  return outcome ?? { error: t().chat.connectionLost };
 }
 
 async function runToolCall(
@@ -387,7 +395,7 @@ onRunFinished((tabId, run) => {
 /** The user says the result was right: the AI files what it learned. */
 export function confirmResult(tabId: number) {
   const confirm = chats[tabId]?.confirm;
-  if (confirm) void sendMessage(tabId, "结果正确，整理进知识库", confirm);
+  if (confirm) void sendMessage(tabId, t().chat.confirmSent, confirm);
 }
 
 /** The user says the result was wrong, or does not want to say. */

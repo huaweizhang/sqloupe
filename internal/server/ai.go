@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"sqloupe/internal/ai"
+	"sqloupe/internal/lang"
 	"sqloupe/internal/store"
 )
 
@@ -60,14 +61,14 @@ func (s *Server) aiModels(w http.ResponseWriter, r *http.Request) {
 	}
 	client, err := ai.New(ai.Config{Endpoint: in.Endpoint, APIKey: key, Model: in.Model, ExtraBody: in.ExtraBody})
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"error": aiErrorMessage(err)})
+		writeJSON(w, http.StatusOK, map[string]any{"error": aiErrorMessage(r.Context(), err)})
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 	models, err := client.Models(ctx)
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"error": aiErrorMessage(err)})
+		writeJSON(w, http.StatusOK, map[string]any{"error": aiErrorMessage(r.Context(), err)})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"models": models})
@@ -94,7 +95,7 @@ func (s *Server) clearAIMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, loaded := s.aiBusy.Load(id); loaded {
-		writeError(w, http.StatusConflict, "AI 还在回答，先停止再清空")
+		writeError(w, http.StatusConflict, lang.Pick(r.Context(), "AI 还在回答，先停止再清空", "The AI is still answering: stop it before clearing"))
 		return
 	}
 	if err := s.store.ClearAIMessages(r.Context(), id); err != nil {
@@ -158,7 +159,7 @@ func (s *Server) aiChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, busy := s.aiBusy.LoadOrStore(tabID, struct{}{}); busy {
-		writeError(w, http.StatusConflict, "AI 还在回答上一条消息")
+		writeError(w, http.StatusConflict, lang.Pick(ctx, "AI 还在回答上一条消息", "The AI is still answering the previous message"))
 		return
 	}
 	defer s.aiBusy.Delete(tabID)
@@ -166,7 +167,7 @@ func (s *Server) aiChat(w http.ResponseWriter, r *http.Request) {
 	client, err := s.aiClient(ctx)
 	if err != nil {
 		if errors.Is(err, ai.ErrNotConfigured) {
-			writeError(w, http.StatusBadRequest, "还没有配置 AI：请在设置里填写 API Key")
+			writeError(w, http.StatusBadRequest, lang.Pick(ctx, "还没有配置 AI：请在设置里填写 API Key", "AI is not set up: add an API key in Settings"))
 			return
 		}
 		s.fail(w, r, err)
@@ -195,7 +196,7 @@ func (s *Server) aiChat(w http.ResponseWriter, r *http.Request) {
 		history = append(history, ai.Message{Role: "tool", ToolCallID: tr.ID, Content: tr.Content})
 	}
 	if req.Message == nil && len(results) == 0 {
-		writeError(w, http.StatusConflict, "没有等待结果的工具调用")
+		writeError(w, http.StatusConflict, lang.Pick(ctx, "没有等待结果的工具调用", "No tool call is waiting for a result"))
 		return
 	}
 	if err := s.store.AddAIMessages(ctx, tabID, results...); err != nil {
@@ -210,7 +211,7 @@ func (s *Server) aiChat(w http.ResponseWriter, r *http.Request) {
 		history = append(history, ai.Message{Role: "user", Content: req.Message.Content})
 	}
 
-	messages := append([]ai.Message{{Role: "system", Content: systemPrompt(req.Context, req.Knowledge)}}, trimHistory(repairToolCalls(history))...)
+	messages := append([]ai.Message{{Role: "system", Content: systemPrompt(req.Context, req.Knowledge, lang.Of(ctx))}}, trimHistory(repairToolCalls(history))...)
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -258,14 +259,14 @@ func (s *Server) aiChat(w http.ResponseWriter, r *http.Request) {
 		// Stopped by the user: keep the question and what was said so far,
 		// but no half-received tool calls.
 		if partial.Len() > 0 {
-			keep(store.AIMessage{Role: "assistant", Content: partial.String() + "\n\n（已停止）"})
+			keep(store.AIMessage{Role: "assistant", Content: partial.String() + lang.Pick(ctx, "\n\n（已停止）", "\n\n(stopped)")})
 		} else {
 			keep()
 		}
 		s.log.Info("ai chat stopped", "tab", tabID, "elapsed_ms", elapsed)
 	default:
 		s.log.Error("ai chat failed", "tab", tabID, "elapsed_ms", elapsed, "err", err)
-		send(chatEvent{Type: "error", Message: aiErrorMessage(err)})
+		send(chatEvent{Type: "error", Message: aiErrorMessage(ctx, err)})
 	}
 }
 
@@ -281,17 +282,27 @@ func (s *Server) aiClient(ctx context.Context) (*ai.Client, error) {
 	return ai.New(ai.Config{Endpoint: cfg.Endpoint, APIKey: key, Model: cfg.Model, ExtraBody: cfg.ExtraBody})
 }
 
-func aiErrorMessage(err error) string {
+// aiErrorMessage says what went wrong with the model API, in ctx's language.
+func aiErrorMessage(ctx context.Context, err error) string {
 	var apiErr *ai.APIError
+	var bad *ai.BadResponseError
 	switch {
 	case errors.Is(err, ai.ErrNotConfigured):
-		return "没有填写 API Key"
+		return lang.Pick(ctx, "没有填写 API Key", "No API key is set")
+	case errors.Is(err, ai.ErrBadExtraBody):
+		return lang.Pick(ctx, "额外参数必须是一个 JSON 对象", "Extra parameters must be a JSON object")
+	case errors.As(err, &apiErr) && apiErr.Status == 0:
+		return lang.Pick(ctx, "模型服务出错：", "The model API reported an error: ") + apiErr.Message
 	case errors.As(err, &apiErr):
-		return apiErr.Error()
+		return fmt.Sprintf(lang.Pick(ctx, "模型服务返回 %d：%s", "The model API returned %d: %s"), apiErr.Status, apiErr.Message)
+	case errors.Is(err, ai.ErrEmptyResponse):
+		return lang.Pick(ctx, "模型服务返回了空响应", "The model API returned an empty response")
+	case errors.As(err, &bad):
+		return fmt.Sprintf(lang.Pick(ctx, "模型服务的响应无法解析：%.200s", "Cannot parse the model API response: %.200s"), bad.Body)
 	case errors.Is(err, context.DeadlineExceeded):
-		return "模型服务响应超时"
+		return lang.Pick(ctx, "模型服务响应超时", "The model API timed out")
 	default:
-		return "无法访问模型服务：" + err.Error()
+		return lang.Pick(ctx, "无法访问模型服务：", "Cannot reach the model API: ") + err.Error()
 	}
 }
 
