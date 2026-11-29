@@ -8,10 +8,7 @@ A local SQL client for PostgreSQL and MySQL. It is a single binary: start it and
 - **Exact**: every value comes back as text, so `bigint` and `numeric`/`decimal` never lose precision, and NULL is always distinct from an empty string.
 - **Works like a command-line client**: each tab keeps its own connection, so `BEGIN`, `SET` and temporary tables last across runs.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/main-dark.png">
-  <img alt="The sqloupe main window: connections and schema on the left, the SQL editor and results on the right; IDs above 2^53 and numeric(18,4) amounts are shown exactly, and NULL is shown apart from empty strings" src="docs/screenshots/main-light.png">
-</picture>
+![Demo: describe the data you want, the AI searches the schema, reads the table structure, writes the SQL into the editor, and the query runs](docs/screenshots/demo.gif)
 
 The interface is in Chinese. The labels quoted below are given as they appear on screen, with a translation.
 
@@ -37,6 +34,11 @@ make            # builds the frontend, then bin/sqloupe
 `go install` is not supported: the built frontend is not in the repository, so a binary installed that way has no UI.
 
 ## Usage
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/main-dark.png">
+  <img alt="The sqloupe main window: connections and schema on the left, the SQL editor and results on the right; IDs above 2^53 and numeric(18,4) amounts are shown exactly, and NULL is shown apart from empty strings" src="docs/screenshots/main-light.png">
+</picture>
 
 | Flag | Default | Description |
 |---|---|---|

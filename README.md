@@ -8,10 +8,7 @@
 - **准**：所有值以文本形式返回，`bigint`、`numeric`/`decimal` 不丢精度；NULL 与空串严格区分。
 - **像命令行客户端一样工作**：每个标签页固定一条连接，`BEGIN`、`SET`、临时表跨多次执行都有效。
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/main-dark.png">
-  <img alt="sqloupe 主界面：左侧是连接和表结构，右侧是 SQL 编辑器和查询结果，超过 2^53 的编号和 numeric(18,4) 金额原样显示，NULL 和空串分开显示" src="docs/screenshots/main-light.png">
-</picture>
+![演示：用中文描述要查的数据，AI 先搜表、看表结构，再把 SQL 写进编辑器，运行后得到结果](docs/screenshots/demo.gif)
 
 ## 安装
 
@@ -35,6 +32,11 @@ make            # 先构建前端，再编译成 bin/sqloupe
 不支持 `go install`：前端构建产物不在仓库里，这样装出来的二进制没有界面。
 
 ## 使用
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/main-dark.png">
+  <img alt="sqloupe 主界面：左侧是连接和表结构，右侧是 SQL 编辑器和查询结果，超过 2^53 的编号和 numeric(18,4) 金额原样显示，NULL 和空串分开显示" src="docs/screenshots/main-light.png">
+</picture>
 
 | 参数 | 默认值 | 说明 |
 |---|---|---|
