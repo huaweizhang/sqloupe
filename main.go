@@ -1,4 +1,4 @@
-// Command db-web is a fast, local, single-binary SQL client for PostgreSQL and
+// Command sqloupe is a fast, local, single-binary SQL client for PostgreSQL and
 // MySQL that runs in the browser.
 package main
 
@@ -19,32 +19,50 @@ import (
 	"syscall"
 	"time"
 
-	"db-web/internal/engine"
-	"db-web/internal/secret"
-	"db-web/internal/server"
-	"db-web/internal/store"
-	"db-web/web"
+	"sqloupe/internal/engine"
+	"sqloupe/internal/secret"
+	"sqloupe/internal/server"
+	"sqloupe/internal/store"
+	"sqloupe/web"
 )
+
+// version is set at build time with -ldflags "-X main.version=...".
+var version = "dev"
 
 func main() {
 	addr := flag.String("addr", "127.0.0.1:4580", "listen address (loopback only)")
-	dataDir := flag.String("data", defaultDataDir(), "directory for the app database and key (env DBWEB_DATA)")
+	dataDir := flag.String("data", defaultDataDir(), "directory for the app database (env SQLOUPE_DATA)")
+	keyStore := flag.String("key-store", string(secret.ModeAuto), "where the encryption key is kept: auto (keychain on macOS, file elsewhere), keychain or file")
 	open := flag.Bool("open", true, "open the browser on start")
 	origins := flag.String("allow-origin", "", "comma-separated extra origins allowed to call the API (e.g. the Vite dev server)")
+	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
+	if *showVersion {
+		fmt.Println("sqloupe", version)
+		return
+	}
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	if err := run(log, *addr, *dataDir, *open, splitList(*origins)); err != nil {
+	mode, err := secret.ParseMode(*keyStore)
+	if err != nil {
+		log.Error(err.Error())
+		os.Exit(2)
+	}
+	if err := run(log, *addr, *dataDir, mode, *open, splitList(*origins)); err != nil {
 		log.Error(err.Error())
 		os.Exit(1)
 	}
 }
 
-func run(log *slog.Logger, addr, dataDir string, open bool, origins []string) error {
+func run(log *slog.Logger, addr, dataDir string, keyMode secret.Mode, open bool, origins []string) error {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return err
 	}
-	box, err := secret.LoadOrCreate(filepath.Join(dataDir, "secret.key"))
+	// Absolute, so the startup line says exactly which directory holds the data.
+	if abs, err := filepath.Abs(dataDir); err == nil {
+		dataDir = abs
+	}
+	box, keySource, err := secret.Load(dataDir, keyMode, log)
 	if err != nil {
 		return err
 	}
@@ -69,7 +87,7 @@ func run(log *slog.Logger, addr, dataDir string, open bool, origins []string) er
 	}
 
 	url := "http://" + ln.Addr().String()
-	fmt.Printf("db-web is running at %s (data: %s)\n", url, dataDir)
+	fmt.Printf("sqloupe %s is running at %s (data: %s, key: %s)\n", version, url, dataDir, keySource)
 	if open {
 		openBrowser(url)
 	}
@@ -107,20 +125,20 @@ func listenLoopback(addr string) (net.Listener, error) {
 	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
-		return nil, fmt.Errorf("%w (is db-web already running? choose another port with -addr)", err)
+		return nil, fmt.Errorf("%w (is sqloupe already running? choose another port with -addr)", err)
 	}
 	return ln, nil
 }
 
 func defaultDataDir() string {
-	if dir := os.Getenv("DBWEB_DATA"); dir != "" {
+	if dir := os.Getenv("SQLOUPE_DATA"); dir != "" {
 		return dir
 	}
 	base, err := os.UserConfigDir()
 	if err != nil {
 		base = "."
 	}
-	return filepath.Join(base, "db-web")
+	return filepath.Join(base, "sqloupe")
 }
 
 func openBrowser(url string) {

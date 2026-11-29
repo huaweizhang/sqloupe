@@ -12,9 +12,9 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"db-web/internal/engine"
-	"db-web/internal/secret"
-	"db-web/internal/store"
+	"sqloupe/internal/engine"
+	"sqloupe/internal/secret"
+	"sqloupe/internal/store"
 )
 
 func TestGuard(t *testing.T) {

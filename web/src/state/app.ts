@@ -72,6 +72,14 @@ function setRun(tabId: number, run: Run | undefined) {
   });
 }
 
+type RunListener = (tabId: number, run: Run) => void;
+const runListeners: RunListener[] = [];
+
+/** Calls `fn` whenever a run of a tab finishes with a batch. */
+export function onRunFinished(fn: RunListener) {
+  runListeners.push(fn);
+}
+
 export async function run(tabId: number, { statements, source }: Script): Promise<Batch | undefined> {
   const tab = state.tabs.find((t) => t.id === tabId);
   if (!tab || statements.length === 0 || runOf(tabId)?.status === "running") return;
@@ -87,7 +95,9 @@ export async function run(tabId: number, { statements, source }: Script): Promis
     );
     // Show the error if there is one (it sits after the results), else the last result.
     const selected = batch.error ? batch.results.length : Math.max(0, batch.results.length - 1);
-    setRun(tabId, { ...started, status: batch.status, batch, selected });
+    const finished: Run = { ...started, status: batch.status, batch, selected };
+    setRun(tabId, finished);
+    for (const fn of runListeners) fn(tabId, finished);
     if (batch.results.some((r) => SCHEMA_CHANGE.test(r.command))) refreshCatalog(tab.connectionId);
     return batch;
   } catch (e) {
@@ -110,8 +120,8 @@ export function selectResult(tabId: number, index: number) {
 
 // --- startup ----------------------------------------------------------------
 
-const SELECTED_KEY = "dbweb.connection";
-const ACTIVE_TABS_KEY = "dbweb.activeTabs";
+const SELECTED_KEY = "sqloupe.connection";
+const ACTIVE_TABS_KEY = "sqloupe.activeTabs";
 
 export async function init() {
   const [connections, tabs, settings] = await Promise.all([

@@ -1,12 +1,12 @@
 import Lock from "lucide-solid/icons/lock";
 import Play from "lucide-solid/icons/play";
+import Sparkles from "lucide-solid/icons/sparkles";
 import Square from "lucide-solid/icons/square";
 import { createMemo, For, Show } from "solid-js";
 import type { Connection, Tab } from "../../api/types";
-import { formatCount } from "../../lib/format";
-import { cancelRun, runOf, setTabDatabase, state } from "../../state/app";
+import { cancelRun, runOf, setTabDatabase } from "../../state/app";
 import { catalogOf } from "../../state/catalog";
-import { setSettingsOpen } from "../../state/ui";
+import { chatOpen, toggleChat } from "../../state/ui";
 import { Button } from "../ui/Button";
 import styles from "./Workspace.module.css";
 
@@ -29,9 +29,7 @@ export function Toolbar(props: ToolbarProps) {
         </span>
       </Show>
 
-      <button type="button" class={styles.limit} onClick={() => setSettingsOpen(true)} title="修改行数上限">
-        上限 {formatCount(state.settings.rowLimit)} 行
-      </button>
+      <span class={styles.spacer} />
 
       <Show
         when={running()}
@@ -50,6 +48,17 @@ export function Toolbar(props: ToolbarProps) {
           <Square /> 停止
         </Button>
       </Show>
+
+      <button
+        type="button"
+        class={styles.aiToggle}
+        classList={{ [styles.aiToggleOn]: chatOpen() }}
+        aria-pressed={chatOpen()}
+        title={chatOpen() ? "收起 AI 对话（⌘I）" : "和 AI 对话，让它写 SQL（⌘I）"}
+        onClick={() => toggleChat()}
+      >
+        <Sparkles /> AI
+      </button>
     </div>
   );
 }

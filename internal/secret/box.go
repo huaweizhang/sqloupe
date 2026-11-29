@@ -1,5 +1,6 @@
-// Package secret encrypts small values (connection passwords) with AES-256-GCM
-// using a key kept in a separate 0600 file next to the database.
+// Package secret encrypts small values (connection passwords, API keys) with
+// AES-256-GCM. The key lives in the system keychain or in a separate 0600 file
+// next to the database; see Load.
 package secret
 
 import (
@@ -67,14 +68,22 @@ func (b *Box) Open(sealed, label []byte) ([]byte, error) {
 func createKey(path string) ([]byte, error) {
 	key := make([]byte, keySize)
 	rand.Read(key)
-	// O_EXCL: never overwrite a key that appeared concurrently.
+	if err := writeExclusive(path, key); err != nil {
+		return nil, err
+	}
+	return key, nil
+}
+
+// writeExclusive creates path with mode 0600. O_EXCL: never overwrite a file
+// that appeared concurrently.
+func writeExclusive(path string, data []byte) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if _, err := f.Write(key); err != nil {
+	if _, err := f.Write(data); err != nil {
 		f.Close()
-		return nil, err
+		return err
 	}
-	return key, f.Close()
+	return f.Close()
 }

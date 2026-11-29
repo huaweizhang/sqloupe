@@ -13,9 +13,9 @@ export function catalogNamespace(catalog: Catalog, driver: Driver): SQLNamespace
   const cached = cache.get(catalog);
   if (cached) return cached;
 
-  const item = (label: string, type: string, detail: string, boost = 0): Completion => {
+  const item = (label: string, type: string, detail: string, boost = 0, info?: string): Completion => {
     const quoted = quoteIdent(driver, label);
-    return { label, type, detail, boost, ...(quoted !== label && { apply: quoted }) };
+    return { label, type, detail, boost, ...(info && { info }), ...(quoted !== label && { apply: quoted }) };
   };
 
   const namespace: Record<string, SQLNamespace> = {};
@@ -23,8 +23,14 @@ export function catalogNamespace(catalog: Catalog, driver: Driver): SQLNamespace
     const tables: Record<string, SQLNamespace> = {};
     for (const table of schema.tables) {
       tables[key(table.name)] = {
-        self: item(table.name, table.kind === "view" ? "type" : "class", table.kind === "view" ? "视图" : "表"),
-        children: table.columns.map((c) => item(c.name, "property", c.type, c.primaryKey ? 1 : 0)),
+        self: item(
+          table.name,
+          table.kind === "view" ? "type" : "class",
+          table.kind === "view" ? "视图" : "表",
+          0,
+          table.comment,
+        ),
+        children: table.columns.map((c) => item(c.name, "property", c.type, c.primaryKey ? 1 : 0, c.comment)),
       };
     }
     namespace[key(schema.name)] = {

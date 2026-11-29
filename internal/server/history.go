@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"db-web/internal/store"
+	"sqloupe/internal/store"
 )
 
 func (s *Server) listHistory(w http.ResponseWriter, r *http.Request) {

@@ -15,7 +15,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"db-web/internal/secret"
+	"sqloupe/internal/secret"
 )
 
 // ErrNotFound is returned when a row addressed by id does not exist.

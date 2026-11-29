@@ -14,3 +14,21 @@ export const [editor, setEditor] = createSignal<EditorHandle>();
 export const [editingConnection, setEditingConnection] = createSignal<Connection | null | undefined>();
 
 export const [settingsOpen, setSettingsOpen] = createSignal(false);
+
+// The AI chat beside the editor: open or not, and its width, kept across reloads.
+const CHAT_OPEN_KEY = "sqloupe.chat";
+const CHAT_WIDTH_KEY = "sqloupe.chatWidth";
+export const [chatOpen, setChatOpen] = createSignal(localStorage.getItem(CHAT_OPEN_KEY) === "1");
+export const [chatWidth, setChatWidth] = createSignal(Number(localStorage.getItem(CHAT_WIDTH_KEY)) || 380);
+/** Bumped to move focus into the chat input. */
+export const [chatFocus, setChatFocus] = createSignal(0);
+
+export function toggleChat(open = !chatOpen()) {
+  setChatOpen(open);
+  localStorage.setItem(CHAT_OPEN_KEY, open ? "1" : "0");
+  if (open) setChatFocus((n) => n + 1);
+}
+
+export function saveChatWidth() {
+  localStorage.setItem(CHAT_WIDTH_KEY, String(chatWidth()));
+}

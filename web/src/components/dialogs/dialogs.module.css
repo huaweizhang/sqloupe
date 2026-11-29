@@ -80,3 +80,36 @@
   background: var(--danger-soft);
   color: var(--danger);
 }
+
+.section {
+  margin: var(--space-2) 0 calc(-1 * var(--space-2));
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.inline {
+  display: flex;
+  gap: var(--space-2);
+}
+.inline > input {
+  flex: 1;
+  min-width: 0;
+}
+
+.json {
+  width: 100%;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+  font: var(--text-xs) / 1.5 var(--font-mono);
+  color: var(--text);
+  resize: vertical;
+  outline: none;
+}
+.json:focus {
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}

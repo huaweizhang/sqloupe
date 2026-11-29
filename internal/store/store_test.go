@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"db-web/internal/secret"
+	"sqloupe/internal/secret"
 )
 
 var ctx = context.Background()
@@ -307,7 +307,7 @@ func pgInput(password *string) ConnectionInput {
 
 func ptr[T any](v T) *T { return &v }
 
-// The default data directory on macOS is ~/Library/Application Support/db-web.
+// The default data directory on macOS is ~/Library/Application Support/sqloupe.
 func TestPathWithSpacesAndSpecialCharacters(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "Application Support", "db web #1?x=y")
 	if err := os.MkdirAll(dir, 0o700); err != nil {

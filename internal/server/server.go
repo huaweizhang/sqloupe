@@ -6,9 +6,10 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"sync"
 
-	"db-web/internal/engine"
-	"db-web/internal/store"
+	"sqloupe/internal/engine"
+	"sqloupe/internal/store"
 )
 
 type Config struct {
@@ -25,6 +26,8 @@ type Server struct {
 	store  *store.Store
 	engine *engine.Manager
 	log    *slog.Logger
+	// aiBusy holds the ids of tabs whose AI chat is answering.
+	aiBusy sync.Map
 }
 
 func New(cfg Config) http.Handler {
@@ -37,6 +40,9 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("DELETE /api/connections/{id}", s.deleteConnection)
 	mux.HandleFunc("POST /api/connections/test", s.testConnection)
 	mux.HandleFunc("GET /api/connections/{id}/catalog", s.connectionCatalog)
+	mux.HandleFunc("GET /api/connections/{id}/knowledge", s.listKnowledge)
+	mux.HandleFunc("POST /api/connections/{id}/knowledge", s.saveKnowledge)
+	mux.HandleFunc("DELETE /api/connections/{id}/knowledge/{entry}", s.deleteKnowledge)
 
 	mux.HandleFunc("GET /api/tabs", s.listTabs)
 	mux.HandleFunc("POST /api/tabs", s.createTab)
@@ -44,6 +50,14 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("DELETE /api/tabs/{id}", s.deleteTab)
 	mux.HandleFunc("POST /api/tabs/{id}/run", s.runTab)
 	mux.HandleFunc("POST /api/tabs/{id}/cancel", s.cancelTab)
+
+	mux.HandleFunc("GET /api/tabs/{id}/ai/messages", s.listAIMessages)
+	mux.HandleFunc("DELETE /api/tabs/{id}/ai/messages", s.clearAIMessages)
+	mux.HandleFunc("POST /api/tabs/{id}/ai/chat", s.aiChat)
+
+	mux.HandleFunc("GET /api/ai/config", s.getAIConfig)
+	mux.HandleFunc("PUT /api/ai/config", s.putAIConfig)
+	mux.HandleFunc("POST /api/ai/models", s.aiModels)
 
 	mux.HandleFunc("GET /api/history", s.listHistory)
 	mux.HandleFunc("DELETE /api/history", s.clearHistory)

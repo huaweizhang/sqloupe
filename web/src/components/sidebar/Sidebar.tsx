@@ -25,7 +25,7 @@ export function Sidebar() {
     <aside class={styles.sidebar}>
       <div class={styles.brand}>
         <img src="/favicon.svg" alt="" width="20" height="20" />
-        <span>db-web</span>
+        <span>sqloupe</span>
       </div>
 
       <div class={styles.content}>

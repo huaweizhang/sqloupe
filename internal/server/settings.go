@@ -3,7 +3,7 @@ package server
 import (
 	"net/http"
 
-	"db-web/internal/store"
+	"sqloupe/internal/store"
 )
 
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {

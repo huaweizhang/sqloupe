@@ -101,12 +101,31 @@ export interface TableColumn {
   type: string;
   notNull: boolean;
   primaryKey: boolean;
+  comment?: string;
+}
+
+export interface TableIndex {
+  name: string;
+  unique?: boolean;
+  columns: string[];
+}
+
+export interface ForeignKey {
+  name: string;
+  columns: string[];
+  refSchema: string;
+  refTable: string;
+  refColumns: string[];
 }
 
 export interface CatalogTable {
   name: string;
   kind: "table" | "view";
+  comment?: string;
   columns: TableColumn[];
+  indexes?: TableIndex[];
+  /** The references this table makes. */
+  foreignKeys?: ForeignKey[];
 }
 
 export interface CatalogSchema {
@@ -129,4 +148,55 @@ export interface Settings {
   rowLimit: number;
   timeoutSeconds: number;
   theme: Theme;
+}
+
+/** How to reach the model gateway: internal/store/ai.go. The key never comes back. */
+export interface AIConfig {
+  endpoint: string;
+  model: string;
+  /** JSON object merged into each request; "" = the default (DeepSeek thinking off). */
+  extraBody: string;
+  hasKey: boolean;
+}
+
+/** `apiKey: null` keeps the stored key; `""` removes it. */
+export interface AIConfigInput {
+  endpoint: string;
+  model: string;
+  extraBody: string;
+  apiKey: string | null;
+}
+
+export interface ToolCall {
+  id: string;
+  type: "function";
+  function: { name: string; arguments: string };
+}
+
+/** One stored message of a tab's AI chat. */
+export interface AIMessage {
+  id: number;
+  role: "user" | "assistant" | "tool";
+  /** As sent to the model; for user messages it includes the editor context. */
+  content: string;
+  /** The user's own words. */
+  display?: string;
+  toolCalls?: ToolCall[];
+  toolCallId?: string;
+  createdAt: string;
+}
+
+/** A server-sent event of a chat reply: internal/server/ai.go chatEvent. */
+export type ChatEvent =
+  | { type: "delta"; text?: string; reasoning?: string; tool?: { index: number; name?: string; arguments?: string } }
+  | { type: "done"; toolCalls?: ToolCall[]; finishReason?: string }
+  | { type: "error"; message: string };
+
+/** An entry of a connection's knowledge base, written by the AI. */
+export interface Knowledge {
+  id: number;
+  topic: string;
+  content: string;
+  createdAt: string;
+  updatedAt: string;
 }

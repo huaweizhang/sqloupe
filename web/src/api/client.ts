@@ -1,4 +1,17 @@
-import type { Batch, Catalog, Connection, ConnectionInput, PingResult, Settings, Tab, TabPatch } from "./types";
+import type {
+  AIConfig,
+  AIConfigInput,
+  AIMessage,
+  Batch,
+  Catalog,
+  Connection,
+  ConnectionInput,
+  Knowledge,
+  PingResult,
+  Settings,
+  Tab,
+  TabPatch,
+} from "./types";
 
 export class ApiError extends Error {
   constructor(
@@ -59,4 +72,43 @@ export const api = {
     get: () => get<Settings>("/api/settings"),
     put: (settings: Settings) => request<Settings>("PUT", "/api/settings", settings),
   },
+
+  ai: {
+    config: () => get<AIConfig>("/api/ai/config"),
+    saveConfig: (input: AIConfigInput) => request<AIConfig>("PUT", "/api/ai/config", input),
+    /** Lists the gateway's models with unsaved settings; `apiKey: null` uses the stored key. */
+    models: (input: AIConfigInput) => request<{ models?: string[]; error?: string }>("POST", "/api/ai/models", input),
+    messages: (tabId: number) => get<AIMessage[]>(`/api/tabs/${tabId}/ai/messages`),
+    clear: (tabId: number) => request<void>("DELETE", `/api/tabs/${tabId}/ai/messages`),
+    knowledge: (connectionId: number) => get<Knowledge[]>(`/api/connections/${connectionId}/knowledge`),
+    /** Adds an entry, or with `id` replaces it. */
+    saveKnowledge: (connectionId: number, input: { id?: number; topic: string; content: string }) =>
+      request<Knowledge>("POST", `/api/connections/${connectionId}/knowledge`, input),
+    deleteKnowledge: (connectionId: number, id: number) =>
+      request<void>("DELETE", `/api/connections/${connectionId}/knowledge/${id}`),
+    /** Starts a chat turn; the reply streams back as server-sent events (see lib/sse.ts). */
+    chat: async (tabId: number, body: ChatRequest, signal: AbortSignal): Promise<Response> => {
+      const res = await fetch(`/api/tabs/${tabId}/ai/chat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal,
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        throw new ApiError(data?.error ?? res.statusText, res.status);
+      }
+      return res;
+    },
+  },
 };
+
+export interface ChatRequest {
+  /** `text` as typed; `content` with the editor context added for the model. */
+  message?: { text: string; content: string };
+  toolResults?: { id: string; content: string }[];
+  /** The database description that goes into the system prompt. */
+  context: string;
+  /** The connection's knowledge base, laid out for the system prompt. */
+  knowledge: string;
+}

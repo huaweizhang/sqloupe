@@ -1,9 +1,9 @@
 import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from "@codemirror/autocomplete";
-import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
+import { defaultKeymap, history, historyKeymap, indentWithTab, isolateHistory } from "@codemirror/commands";
 import { bracketMatching, indentOnInput } from "@codemirror/language";
 import { setDiagnostics, type Diagnostic } from "@codemirror/lint";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
-import { Compartment, EditorState, Prec } from "@codemirror/state";
+import { Compartment, EditorState, Prec, type TransactionSpec } from "@codemirror/state";
 import {
   drawSelection,
   dropCursor,
@@ -26,10 +26,12 @@ import {
   withDelimiter,
   type Script,
 } from "../../lib/split-sql";
+import type { EditorSnapshot } from "../../lib/ai-context";
+import { applyChange, type EditorChange } from "../../lib/ai-tools";
 import { baseName, formatSize, MAX_TEXT_FILE_BYTES, readTextFile } from "../../lib/text-file";
 import { hasDefaultTitle, renameTab, runOf, setTabContent, state, type Run } from "../../state/app";
 import { reportError } from "../../state/toast";
-import { setEditor } from "../../state/ui";
+import { setEditor, toggleChat } from "../../state/ui";
 import { sqlLanguage } from "./language";
 import { editorTheme } from "./theme";
 import styles from "./SqlEditor.module.css";
@@ -50,6 +52,48 @@ const language = new Compartment();
 const tabStates = new Map<number, EditorState>();
 // Runs whose error has already been marked in the editor.
 const markedRuns = new WeakSet<Run>();
+// The editor on screen and the tab it shows.
+let live: { view: EditorView; tabId: number } | undefined;
+
+/** The text, selection and cursor of a tab's editor, whether or not it is on screen. */
+export function editorSnapshot(tabId: number): EditorSnapshot {
+  const editorState = live?.tabId === tabId ? live.view.state : tabStates.get(tabId);
+  if (editorState) {
+    const { from, to, head } = editorState.selection.main;
+    return { doc: editorState.doc.toString(), from, to, head };
+  }
+  const doc = state.tabs.find((t) => t.id === tabId)?.content ?? "";
+  return { doc, from: doc.length, to: doc.length, head: doc.length };
+}
+
+/**
+ * Applies a change made by the AI to a tab's editor. It is one undo step of
+ * its own, also when the tab is not on screen. `select` selects the new text
+ * (whole statements, so that ⌘↵ runs them); otherwise the cursor goes after it.
+ */
+export function applyEditorChange(tabId: number, change: EditorChange, select: boolean) {
+  const end = change.from + change.insert.length;
+  const spec: TransactionSpec = {
+    changes: change,
+    selection: select ? { anchor: change.from, head: end } : { anchor: end },
+    annotations: isolateHistory.of("full"),
+    userEvent: "input.ai",
+    scrollIntoView: true,
+  };
+  if (live?.tabId === tabId) {
+    live.view.dispatch(spec); // the update listener saves the content
+    return;
+  }
+  const saved = tabStates.get(tabId);
+  if (saved) {
+    const next = saved.update(spec).state;
+    tabStates.set(tabId, next);
+    setTabContent(tabId, next.doc.toString());
+    return;
+  }
+  // Never opened since the page loaded: its editor is built from the content.
+  setTabContent(tabId, applyChange(editorSnapshot(tabId).doc, change));
+}
 
 export function SqlEditor(props: SqlEditorProps) {
   let host!: HTMLDivElement;
@@ -78,6 +122,7 @@ export function SqlEditor(props: SqlEditorProps) {
           keymap.of([
             { key: "Mod-Enter", run: () => (props.onRun("current"), true) },
             { key: "Shift-Mod-Enter", run: () => (props.onRun("all"), true) },
+            { key: "Mod-i", run: () => (toggleChat(), true) },
           ]),
         ),
         keymap.of([
@@ -165,6 +210,7 @@ export function SqlEditor(props: SqlEditorProps) {
 
   onMount(() => {
     view = new EditorView({ state: tabStates.get(props.tabId) ?? newState(props.tabId), parent: host });
+    live = { view, tabId: props.tabId };
 
     // The gutter and padding are outside CodeMirror's content element, which
     // handles drops itself; accept files anywhere over the editor.
@@ -188,6 +234,7 @@ export function SqlEditor(props: SqlEditorProps) {
   });
 
   onCleanup(() => {
+    if (live?.view === view) live = undefined;
     tabStates.set(shownTab, view.state);
     setEditor(undefined);
     view.destroy();
@@ -201,6 +248,7 @@ export function SqlEditor(props: SqlEditorProps) {
         tabStates.set(shownTab, view.state);
         shownTab = tabId;
         view.setState(tabStates.get(tabId) ?? newState(tabId));
+        live = { view, tabId };
         // A saved state may predate a change of the tab's connection type.
         view.dispatch({
           effects: language.reconfigure(sqlLanguage(props.driver, props.catalog, props.defaultSchema)),

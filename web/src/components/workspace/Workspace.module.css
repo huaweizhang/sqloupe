@@ -78,17 +78,9 @@
   height: 11px;
 }
 
-.limit {
+/* Pushes the run buttons and the AI toggle to the right. */
+.spacer {
   margin-left: auto;
-  padding: 2px 8px;
-  border-radius: var(--radius-sm);
-  font-size: var(--text-sm);
-  color: var(--text-faint);
-  font-variant-numeric: tabular-nums;
-}
-.limit:hover {
-  background: var(--bg-hover);
-  color: var(--text-muted);
 }
 
 /* ---------- editor / results split ---------- */
@@ -103,6 +95,60 @@
 .resultsPane {
   min-height: 0;
   overflow: hidden;
+}
+.editorPane {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+}
+
+/* ---------- editor / AI chat split ---------- */
+
+.vhandle {
+  position: relative;
+  width: 1px;
+  background: var(--border);
+  cursor: col-resize;
+  touch-action: none;
+}
+.vhandle::after {
+  content: "";
+  position: absolute;
+  inset: 0 -4px;
+  z-index: 5;
+  transition: background var(--duration) var(--ease);
+}
+.vhandle:hover::after,
+.vhandle:active::after {
+  background: color-mix(in srgb, var(--accent) 35%, transparent);
+  inset: 0 -1px;
+}
+
+.aiToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-md);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--text-muted);
+}
+.aiToggle svg {
+  width: 14px;
+  height: 14px;
+}
+.aiToggle:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.aiToggleOn {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.aiToggleOn:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .handle {

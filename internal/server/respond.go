@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"strconv"
 
-	"db-web/internal/engine"
-	"db-web/internal/store"
+	"sqloupe/internal/engine"
+	"sqloupe/internal/store"
 )
 
 const maxBodyBytes = 8 << 20

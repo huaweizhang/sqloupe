@@ -1,20 +1,32 @@
-import { createEffect, createSignal } from "solid-js";
+import { createEffect, createSignal, onCleanup, onMount, Show } from "solid-js";
 import type { Connection, Tab } from "../../api/types";
 import { run } from "../../state/app";
 import { catalogOf, ensureCatalog } from "../../state/catalog";
 import { toast } from "../../state/toast";
-import { editor } from "../../state/ui";
+import { chatOpen, chatWidth, editor, saveChatWidth, setChatWidth, toggleChat } from "../../state/ui";
+import { ChatPanel } from "../ai/ChatPanel";
 import { SqlEditor } from "../editor/SqlEditor";
 import { ResultsPanel } from "../results/ResultsPanel";
 import { Toolbar } from "./Toolbar";
 import styles from "./Workspace.module.css";
 
-const SPLIT_KEY = "dbweb.split";
+const SPLIT_KEY = "sqloupe.split";
 
 export function Workspace(props: { tab: Tab; connection: Connection }) {
   const catalog = () => catalogOf(props.connection.id)?.catalog;
   const [split, setSplit] = createSignal(Number(localStorage.getItem(SPLIT_KEY)) || 0.45);
   let container!: HTMLDivElement;
+  let editorRow!: HTMLDivElement;
+
+  // ⌘I anywhere (the editor handles it itself, overriding CodeMirror's own binding).
+  const onKey = (e: KeyboardEvent) => {
+    if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "i" && !e.defaultPrevented) {
+      e.preventDefault();
+      toggleChat();
+    }
+  };
+  onMount(() => window.addEventListener("keydown", onKey));
+  onCleanup(() => window.removeEventListener("keydown", onKey));
 
   // Tables and columns, for autocompletion and the database picker.
   createEffect(() => ensureCatalog(props.connection.id));
@@ -43,11 +55,30 @@ export function Workspace(props: { tab: Tab; connection: Connection }) {
     handle.addEventListener("pointerup", onUp, { once: true });
   };
 
+  const startChatResize = (e: PointerEvent) => {
+    const handle = e.currentTarget as HTMLElement;
+    handle.setPointerCapture(e.pointerId);
+    const onMove = (move: PointerEvent) => {
+      const rect = editorRow.getBoundingClientRect();
+      setChatWidth(Math.round(Math.min(rect.width - 240, Math.max(280, rect.right - move.clientX))));
+    };
+    const onUp = () => {
+      handle.removeEventListener("pointermove", onMove);
+      saveChatWidth();
+    };
+    handle.addEventListener("pointermove", onMove);
+    handle.addEventListener("pointerup", onUp, { once: true });
+  };
+
   return (
     <div class={styles.workspace}>
       <Toolbar tab={props.tab} connection={props.connection} onRun={runScope} />
       <div ref={container} class={styles.split} style={{ "grid-template-rows": `${split() * 100}% auto 1fr` }}>
-        <div class={styles.editorPane}>
+        <div
+          ref={editorRow}
+          class={styles.editorPane}
+          style={{ "grid-template-columns": chatOpen() ? `minmax(0, 1fr) auto ${chatWidth()}px` : "minmax(0, 1fr)" }}
+        >
           <SqlEditor
             tabId={props.tab.id}
             driver={props.connection.driver}
@@ -55,6 +86,16 @@ export function Workspace(props: { tab: Tab; connection: Connection }) {
             defaultSchema={props.tab.database || catalog()?.defaultSchema}
             onRun={runScope}
           />
+          <Show when={chatOpen()}>
+            <div
+              class={styles.vhandle}
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="调整编辑器与 AI 对话的宽度"
+              onPointerDown={startChatResize}
+            />
+            <ChatPanel tab={props.tab} />
+          </Show>
         </div>
         <div
           class={styles.handle}

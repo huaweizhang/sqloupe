@@ -1,0 +1,133 @@
+# sqloupe
+
+[中文](README.md) | English
+
+A local SQL client for PostgreSQL and MySQL. It is a single binary: start it and use it in your browser.
+
+- **Fast**: about 10 ms from cold start to ready. All front-end assets are embedded in the binary and served from memory.
+- **Exact**: every value comes back as text, so `bigint` and `numeric`/`decimal` never lose precision, and NULL is always distinct from an empty string.
+- **Works like a command-line client**: each tab keeps its own connection, so `BEGIN`, `SET` and temporary tables last across runs.
+
+The interface is in Chinese. The labels quoted below are given as they appear on screen, with a translation.
+
+## Install
+
+**Download**: get the archive for your system from the [Releases](https://github.com/huaweizhang/sqloupe/releases) page (macOS and Linux on arm64/amd64, and Windows amd64), unpack it and run `sqloupe`, which opens http://127.0.0.1:4580. `checksums.txt` lists the SHA-256 of every archive.
+
+The binaries are not signed by Apple, so on first run macOS may say the app "cannot be opened" or "is damaged". Once you are sure the file came from the Releases page, remove the quarantine flag and run it again:
+
+```sh
+xattr -d com.apple.quarantine ./sqloupe
+```
+
+**Build from source** (needs Go 1.26+ and Node 20+):
+
+```sh
+git clone https://github.com/huaweizhang/sqloupe.git
+cd sqloupe
+make            # builds the frontend, then bin/sqloupe
+./bin/sqloupe
+```
+
+`go install` is not supported: the built frontend is not in the repository, so a binary installed that way has no UI.
+
+## Usage
+
+| Flag | Default | Description |
+|---|---|---|
+| `-addr` | `127.0.0.1:4580` | Listen address. Only loopback addresses are allowed. |
+| `-data` | `~/Library/Application Support/sqloupe` (env `SQLOUPE_DATA`) | Data directory |
+| `-key-store` | `auto` | Where the encryption key is kept: `auto` (the keychain on macOS, a file elsewhere), `keychain` or `file`. See [Data and security](#data-and-security). |
+| `-open` | `true` | Open the browser on start |
+| `-version` | | Print the version and exit |
+
+The page is organized by connection. Pick a connection in the list on the left: its schema tree expands below it, and the query tabs on the right belong to it. Only the selected connection is expanded; click it again to collapse it. Each connection remembers its open tabs and which one was active, and switching connections does not interrupt a running query. A tab's connection is fixed once the tab is created. Deleting a connection deletes its tabs too, and the confirm button says how many queries will go.
+
+The drop-down above the editor picks the database the query runs in: a database on MySQL, a schema on PostgreSQL. It matches the first level of the schema tree, and empty databases can be picked too. Once one is picked, table names need no prefix, and completion offers that database's tables directly. Each run first switches to the picked database: MySQL runs `USE`; PostgreSQL sets `search_path` to "the picked schema, public", keeping public so extension functions installed there still work. A `USE` written in the script therefore only lasts for that run. Going back to "默认" (default) returns to the default database from the connection settings. A MySQL connection with no default database cannot be "unselected", and the session stays in the last database picked. After an error inside a PostgreSQL transaction, the schema is not switched until you `ROLLBACK`, so the `ROLLBACK` itself can still get through.
+
+Under each connection, the schema tree shows schemas (databases on MySQL), then tables and views, then columns. Primary key columns have a key icon, and tables can be filtered by name. Hovering over a table shows two buttons. One opens its data in a new tab by running `SELECT * … LIMIT 100`; the other, "复制名称" (copy name), copies the table name. Copying takes the current tab's database into account and adds the database prefix and quotes when needed. The schema refreshes on its own after `CREATE`, `ALTER`, `DROP`, `RENAME` or `COMMIT`. To refresh by hand, hover over the connection and click its refresh button.
+
+The "复制" (copy) menu at the top right of the results copies the current result as JSON or TSV, or exports a CSV file. When one run produces several result sets, "复制全部为 JSON" (copy all as JSON) gives `[{ "statement": …, "rows": [...] }, …]`. In JSON, numbers, booleans and JSON columns keep their types, and big integers and high-precision decimals are kept exactly. Duplicate column names are renamed, for example to `id` and `id_2`. Copy and export include only the rows that were loaded, and you are told when a result was truncated.
+
+Stored procedures, functions, triggers and events can be written directly, without `DELIMITER`. When a statement starts with `CREATE … PROCEDURE`, `FUNCTION`, `TRIGGER` or `EVENT`, the semicolons inside `BEGIN … END` do not split it. The same goes for `BEGIN ATOMIC` function bodies on PostgreSQL 14+. In other statements `BEGIN` still starts a transaction, and `BEGIN; …; COMMIT;` is split into separate statements as usual. MySQL also supports the mysql command-line `DELIMITER` directive, so `DELIMITER ;;` scripts from mysqldump run as they are. `DELIMITER` only takes effect at the start of a statement, on a line of its own. The client handles it and never sends it to the server. When you run the current statement or the selection inside a `DELIMITER //` section, the text recorded for that run starts with a `DELIMITER //` line, so it can be re-run on its own.
+
+Drop `.sql` files onto the editor to insert their contents where you release the mouse. The inserted text is selected, so `⌘↵` runs just that file. Several files can be dropped at once. When you drop into an empty tab that still has the default name "查询 N" (Query N), the tab is renamed after the file. UTF-8, UTF-16 with a BOM and GBK/GB18030 are supported, up to 3 MB at a time. Binary files are refused with a message.
+
+## Writing SQL with AI
+
+Click "AI" on the right of the toolbar, or press `⌘I`, to open the chat panel to the right of the editor. Its width can be dragged. Describe the query you want, and the AI writes the SQL straight into the editor; you decide when to run it. Each tab has its own conversation. It survives a reload and is deleted with the tab.
+
+- **How it edits**: the AI changes the editor through tool calls. It can replace everything, replace the selection, insert at the cursor (after the current statement when the cursor is inside one), or replace an exact piece of text. Each write is its own undo step, so `⌘Z` takes it back. Newly written statements are selected, so `⌘↵` runs them right away. After a partial edit the cursor sits at the end of the change, rather than selecting only the few words that changed. If you switch tabs while it answers, the SQL still goes into the original tab.
+- **What the AI sees**: the database type, the query's database, the schema (columns, table and column comments, indexes, foreign keys), the full editor text and selection, and the error from the last run. **No data from query results is sent.** The AI cannot run SQL.
+- **Finding tables in a big database**: when the schema fits, the AI gets all of it. When it does not, the AI gets the table count of each database plus the table names and comments of the current one. It then searches table names, column names and comments for business terms (for example "银行卡" (bank card), "卡号" (card number), "bank", "acct"), reads the full structure of the candidate tables, and compares them before writing. So **the better your comments, the better its choices**.
+- **Stays in the picked database**: when a tab has a database picked, the AI only looks for tables and writes SQL in that database. Search, table descriptions, name checks and the knowledge base are limited to it as well. If it cannot find something there, it says so and asks whether to look in other databases. The conversation opens up to all databases only when you say so (words like "跨库" (cross-database), "其他库" (other databases), "所有库" (all databases)) or click another database's name. Clearing the conversation restores the limit. With no database picked there is no limit.
+- **A knowledge base that improves with use**: after SQL written by the AI runs successfully, the chat asks "结果对吗？" (Is the result right?). Click "对，记下来" (Yes, remember it), and the AI adds what it worked out to this connection's knowledge base: which database and table hold the data, how tables join, what fields mean and which values they take, and which tables are easy to confuse. Entries on the same topic are merged, and specific values such as names or card numbers are never recorded. The knowledge base goes with every later question, so related questions don't start from scratch. When the AI finds an entry is wrong (for example a name it wrote does not exist, or you say the result is wrong), it fixes or deletes the entry, and every change shows in the chat. The book icon at the top of the chat panel lists entries and lets you delete them. Each connection has its own knowledge base, deleted along with the connection.
+- **Names checked after every write**: each time the AI writes or edits SQL, the table and column names in it are checked against the schema. Names that do not exist (for example a column guessed from naming habits) are sent back to the AI to look up and correct, and appear in the chat as a yellow note. For statements with subqueries or CTEs, only the parts that can be resolved are checked.
+- **Setup**: in "设置" (Settings), fill in the API address (default `https://api.deepseek.com`; any OpenAI-compatible API works, such as your own model gateway), the API key and the model (default `deepseek-flash`; "获取列表" (fetch list) reads the list from the API). The key is encrypted and stored locally like connection passwords, and is never sent to the browser. "额外参数" (extra parameters) is merged into every request. When it is left empty, the model decides: for a model whose name contains `deepseek`, thinking mode is turned off by default (otherwise every answer is preceded by a lot of hidden reasoning, which is slow and costs tokens). For other models nothing is added; fill it in yourself when needed, for example `{"reasoning_effort":"low"}`.
+- One turn (from your message until the AI finishes answering) makes at most 64 requests to the model. You can click "停止" (Stop) at any time, and what was already said is kept.
+
+To rename a tab, double-click or right-click its name, or select it and press `F2`. Press `↵` or click elsewhere to save, `Esc` to cancel.
+
+Shortcuts: `⌘↵` runs the statement under the cursor (or the selection, if any), and `⇧⌘↵` runs everything. In the result grid, the arrow keys move between cells, `⌘C` copies a cell, and `↵` or a double-click shows the full value.
+
+## Data and security
+
+`data.db` (SQLite) lives in the data directory. It holds connection settings, run history (the most recent 10,000 runs), tab contents, AI conversations and knowledge bases, and settings. Connection passwords and the AI API key are encrypted with AES-256-GCM before they go into `data.db`. The encryption key is 32 random bytes, kept where `-key-store` says:
+
+- **Keychain** (the default on macOS, or `-key-store=keychain`): the key is stored in the system keychain under the service `sqloupe` and the account `data-key-<random id>`. The data directory only holds a `secret.keychain` file that records the account name. Each data directory has its own entry.
+  - If the data directory already has a `secret.key`, it is moved into the keychain on start. The file is deleted only after the key has been read back and found identical. If the move fails, the file is kept and used, and the log says so.
+  - On first start, if the keychain is not available, `auto` falls back to a file, while `keychain` stops with an error.
+  - If a data directory whose key is in the keychain cannot find its entry (for example after the directory was copied to another machine), sqloupe stops with an error rather than quietly generating a new key.
+  - Keychain entries are written through the system's `/usr/bin/security`, so any program running as the same OS user can read them without a prompt. What the keychain protects against is the key leaking along with the data directory, when that directory is copied, backed up or read by another OS user. It does not protect against other programs running as you.
+- **File** (the default elsewhere, or `-key-store=file`): the key is stored in `secret.key` in the data directory, with mode 0600. If the key was in the keychain, starting once with `-key-store=file` moves it back into `secret.key` and deletes both the keychain entry and `secret.keychain`. On macOS you then need to pass this flag every time, or `auto` will move the key back into the keychain.
+
+**Backup and migration**: in file mode, copy `data.db` and `secret.key` together. In keychain mode, copy `data.db` and `secret.keychain`, and create the same entry in the new machine's keychain: read the value on the old machine with `security find-generic-password -s sqloupe -a <account name from secret.keychain> -w`, and write it on the new one with `security add-generic-password -s sqloupe -a <account name> -w '<value read>'`. A simpler way is to start once on the old machine with `-key-store=file`, which moves the key back into a file, then copy as in file mode. Without the key, saved passwords cannot be decrypted.
+
+The server listens only on the local machine and refuses requests whose Host is not localhost (against DNS rebinding), requests from a cross-site Origin, and writes that do not declare `application/json`. This way other web pages cannot use your browser to run SQL with your saved credentials.
+
+## Development
+
+```sh
+make dev        # Go API (:4580) + Vite hot reload (http://localhost:5173), data in a temp directory, key in a file
+make test       # go vet, Go unit tests, TypeScript type check, front-end unit tests
+make test-db    # also the engine integration tests against real PG/MySQL (see the notes in the Makefile)
+cd web && npm run format   # Prettier
+make release VERSION=v0.1.0  # archives for every platform plus checksums.txt in dist/
+```
+
+**Releasing**: push a tag starting with `v`. GitHub Actions (`.github/workflows/release.yml`) runs the tests, builds every platform, then creates the Release and uploads the archives:
+
+```sh
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+```
+main.go               startup, flags, graceful shutdown
+internal/secret       AES-GCM encryption, key kept in the keychain or a file
+internal/store        SQLite storage and migrations (migrations/*.sql)
+internal/engine       connect, run, cancel; postgres.go uses pgconn, mysql.go uses go-mysql
+internal/ai           client for OpenAI-compatible model APIs (streaming, tool calls)
+internal/server       JSON API, local-only access guard, static assets, AI chat
+web/src/api           API types and request helpers
+web/src/lib           SQL splitting (split-sql.ts), formatting, export
+web/src/state         app state (connections, tabs, results, schema)
+web/src/components    UI components; styles are CSS Modules plus the design tokens in styles/tokens.css
+```
+
+A few implementation choices:
+
+- **Multiple statements are split in the front end** and sent one by one, as the `psql` and `mysql` command-line clients do. The splitter handles quotes, comments, PostgreSQL `$$` bodies and MySQL backticks, so each statement's result, timing and error position map back to the editor separately.
+- **Cancel**: PostgreSQL sends a CancelRequest; MySQL runs `KILL QUERY` on a separate connection. Both stop only the current statement and keep the connection and its transaction.
+- **The row limit** only limits what is shown and transferred. Rows beyond it are still read from the database and counted (the UI shows "共 N 行", N rows in total), so a huge query has to be stopped by a timeout or by cancelling it.
+
+## Known limitations
+
+- Without `DELIMITER`, a procedure body is recognized only by how the statement starts. If a comment sits between `CREATE` and a keyword such as `PROCEDURE`, or the `DEFINER` user name contains a space, it is not recognized and the body is split at its semicolons. Wrap it in `DELIMITER` in that case.
+- The schema is read over a separate short-lived connection and does not use the tab's session. PostgreSQL 10 or later is required. At most 100,000 columns are loaded per connection, with a notice when the schema is incomplete. The schema tree is not virtualized, so expanding a schema with tens of thousands of tables is slow.
+- A "只读连接" (read-only connection) makes the session read-only by default to prevent mistakes. It is not access control: a single `SET` statement turns it off. When you really need read-only access, use a read-only account in the database.
+- There is currently no indication in the UI when a tab has an uncommitted transaction.
+- The run history UI has been removed for now. The server still records every run (up to 10,000), but there is currently no way to view or clear them in the UI. It will come back later.
+
+## License
+
+[MIT](LICENSE)

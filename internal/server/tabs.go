@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"db-web/internal/engine"
-	"db-web/internal/store"
+	"sqloupe/internal/engine"
+	"sqloupe/internal/store"
 )
 
 func (s *Server) listTabs(w http.ResponseWriter, r *http.Request) {

@@ -32,7 +32,7 @@ func connectPostgres(ctx context.Context, t Target) (conn, error) {
 	query := url.Values{
 		"sslmode":          {t.TLS},
 		"connect_timeout":  {strconv.Itoa(int(connectTimeout.Seconds()))},
-		"application_name": {"db-web"},
+		"application_name": {"sqloupe"},
 	}
 	dsn := url.URL{
 		Scheme:   "postgres",

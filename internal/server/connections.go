@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"time"
 
-	"db-web/internal/engine"
-	"db-web/internal/store"
+	"sqloupe/internal/engine"
+	"sqloupe/internal/store"
 )
 
 func (s *Server) listConnections(w http.ResponseWriter, r *http.Request) {

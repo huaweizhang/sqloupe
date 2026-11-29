@@ -181,7 +181,10 @@ function TableNode(props: { table: CatalogTable; schema: string; catalog: Catalo
         </Show>
         <span
           class={styles.name}
-          title={props.table.kind === "view" ? `${props.table.name}（视图）` : props.table.name}
+          title={
+            (props.table.kind === "view" ? `${props.table.name}（视图）` : props.table.name) +
+            (props.table.comment ? `\n${props.table.comment}` : "")
+          }
         >
           {props.table.name}
         </span>
@@ -201,7 +204,7 @@ function TableNode(props: { table: CatalogTable; schema: string; catalog: Catalo
               <li
                 role="treeitem"
                 class={`${styles.row} ${styles.level2} ${styles.column}`}
-                title={`${column.name} ${column.type}${column.notNull ? " NOT NULL" : ""}${column.primaryKey ? "（主键）" : ""}`}
+                title={`${column.name} ${column.type}${column.notNull ? " NOT NULL" : ""}${column.primaryKey ? "（主键）" : ""}${column.comment ? `\n${column.comment}` : ""}`}
               >
                 <Show when={column.primaryKey} fallback={<span class={styles.icon} />}>
                   <KeyRound class={`${styles.icon} ${styles.key}`} />

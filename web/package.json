@@ -1,6 +1,7 @@
 {
-  "name": "db-web",
+  "name": "sqloupe",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "dev": "vite",
