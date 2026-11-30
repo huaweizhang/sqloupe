@@ -1,10 +1,11 @@
 import { createSignal } from "solid-js";
 import { createStore, produce } from "solid-js/store";
 import { api } from "../api/client";
-import type { Batch, BatchStatus, Connection, ConnectionInput, Settings, Tab } from "../api/types";
+import type { Batch, BatchStatus, Connection, ConnectionInput, Settings, Tab, TxState } from "../api/types";
 import { applyLanguage, t } from "../i18n";
 import { sameSql, splitSql, type Script, type Statement } from "../lib/split-sql";
 import { forgetCatalog, refreshCatalog } from "./catalog";
+import { askConfirm } from "./confirm";
 import { errorMessage, reportError } from "./toast";
 
 interface AppState {
@@ -15,6 +16,8 @@ interface AppState {
   selectedConnectionId: number | null;
   /** The tab last shown for each connection, by connection id. */
   activeTabs: Record<number, number>;
+  /** Tabs whose session holds an open transaction, by tab id. */
+  transactions: Record<number, TxState>;
   settings: Settings;
   /** Set once the first load is done, so that empty states do not flash. */
   ready: boolean;
@@ -25,6 +28,7 @@ const [state, setState] = createStore<AppState>({
   tabs: [],
   selectedConnectionId: null,
   activeTabs: {},
+  transactions: {},
   settings: { rowLimit: 1000, timeoutSeconds: 300, theme: "system", language: "auto" },
   ready: false,
 });
@@ -58,6 +62,8 @@ export interface Run {
   failure?: string;
   /** What the results panel shows: a result index, or results.length for the error. */
   selected: number;
+  /** Not run from the editor (e.g. COMMIT from the toolbar): nothing to underline there. */
+  detached?: boolean;
 }
 
 const [runs, setRuns] = createSignal<ReadonlyMap<number, Run>>(new Map());
@@ -81,11 +87,17 @@ export function onRunFinished(fn: RunListener) {
   runListeners.push(fn);
 }
 
-export async function run(tabId: number, { statements, source }: Script): Promise<Batch | undefined> {
+export async function run(tabId: number, { statements, source }: Script, detached = false): Promise<Batch | undefined> {
   const tab = state.tabs.find((t) => t.id === tabId);
   if (!tab || statements.length === 0 || runOf(tabId)?.status === "running") return;
 
-  const started: Run = { status: "running", startedAt: performance.now(), statements, selected: 0 };
+  const started: Run = {
+    status: "running",
+    startedAt: performance.now(),
+    statements,
+    selected: 0,
+    ...(detached && { detached }),
+  };
   setRun(tabId, started);
   try {
     const batch = await api.tabs.run(
@@ -98,6 +110,7 @@ export async function run(tabId: number, { statements, source }: Script): Promis
     const selected = batch.error ? batch.results.length : Math.max(0, batch.results.length - 1);
     const finished: Run = { ...started, status: batch.status, batch, selected };
     setRun(tabId, finished);
+    setTransaction(tabId, batch.transaction);
     for (const fn of runListeners) fn(tabId, finished);
     if (batch.results.some((r) => SCHEMA_CHANGE.test(r.command))) refreshCatalog(tab.connectionId);
     return batch;
@@ -109,6 +122,46 @@ export async function run(tabId: number, { statements, source }: Script): Promis
 // Commands after which the schema browser and autocompletion may be stale.
 // COMMIT is included because DDL inside a transaction is invisible until then.
 const SCHEMA_CHANGE = /^(CREATE|ALTER|DROP|RENAME|COMMIT)\b/i;
+
+/** Ends the tab's transaction from the toolbar. */
+export function endTransaction(tabId: number, how: "COMMIT" | "ROLLBACK") {
+  const statement = { text: how, from: 0, to: 0, source: { from: 0, to: 0 } };
+  return run(tabId, { statements: [statement], source: how }, true);
+}
+
+function setTransaction(tabId: number, tx: TxState | undefined) {
+  setState(
+    "transactions",
+    produce((all) => {
+      if (tx) all[tabId] = tx;
+      else delete all[tabId];
+    }),
+  );
+}
+
+/** The open transactions among some tabs. */
+const openTransactions = (tabs: Tab[]) => tabs.filter((tab) => state.transactions[tab.id]);
+
+/**
+ * Asks before something that closes the sessions of `tabs`, which rolls
+ * back their open transactions. Resolves to whether to go ahead.
+ */
+async function confirmRollback(tabs: Tab[], action: string): Promise<boolean> {
+  const open = openTransactions(tabs);
+  if (open.length === 0) return true;
+  return askConfirm({
+    title: t().transaction.confirmTitle,
+    message: t().transaction.confirmMessage(
+      open.map((tab) => tab.title),
+      action,
+    ),
+    confirm: t().transaction.confirmButton,
+    danger: true,
+  });
+}
+
+/** How many of a connection's tabs hold an open transaction. */
+export const openTransactionCount = (connectionId: number) => openTransactions(connectionTabs(connectionId)).length;
 
 export function cancelRun(tabId: number) {
   api.tabs.cancel(tabId).catch(reportError);
@@ -125,12 +178,14 @@ const SELECTED_KEY = "sqloupe.connection";
 const ACTIVE_TABS_KEY = "sqloupe.activeTabs";
 
 export async function init() {
-  const [connections, tabs, settings] = await Promise.all([
+  const [connections, tabs, settings, transactions] = await Promise.all([
     api.connections.list(),
     api.tabs.list(),
     api.settings.get(),
+    // Sessions live in the server: after a reload their transactions are still open.
+    api.tabs.transactions().catch(() => ({})),
   ]);
-  setState({ connections, tabs, settings, activeTabs: readActiveTabs() });
+  setState({ connections, tabs, settings, transactions, activeTabs: readActiveTabs() });
   applyLanguage(settings.language);
 
   const remembered = Number(localStorage.getItem(SELECTED_KEY));
@@ -173,12 +228,19 @@ export async function selectConnection(id: number) {
   await opening;
 }
 
-export async function saveConnection(input: ConnectionInput, id?: number): Promise<Connection> {
+/**
+ * Saves a connection; resolves to undefined if the user chose to keep the
+ * open transactions that saving an edit would roll back.
+ */
+export async function saveConnection(input: ConnectionInput, id?: number): Promise<Connection | undefined> {
+  if (id && !(await confirmRollback(connectionTabs(id), t().transaction.actionSave))) return;
   const saved = id ? await api.connections.update(id, input) : await api.connections.create(input);
   setState("connections", await api.connections.list());
-  if (id)
+  if (id) {
     forgetCatalog(id); // it may now point at another database
-  else await selectConnection(saved.id);
+    // The server reconnects its sessions, which ends their transactions.
+    for (const tab of connectionTabs(id)) setTransaction(tab.id, undefined);
+  } else await selectConnection(saved.id);
   return saved;
 }
 
@@ -242,6 +304,7 @@ export async function openAndRun(sql: string, connectionId: number) {
 export async function closeTab(id: number) {
   const tab = state.tabs.find((t) => t.id === id);
   if (!tab) return;
+  if (!(await confirmRollback([tab], t().transaction.actionClose))) return;
   const siblings = connectionTabs(tab.connectionId);
   const index = siblings.indexOf(tab);
 
@@ -259,6 +322,7 @@ function forgetTab(id: number) {
   clearTimeout(pendingSaves.get(id));
   pendingSaves.delete(id);
   setRun(id, undefined);
+  setTransaction(id, undefined);
 }
 
 export function renameTab(id: number, title: string) {

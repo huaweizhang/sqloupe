@@ -161,7 +161,7 @@ func LoadCatalog(ctx context.Context, t Target) (Catalog, error) {
 	defer c.close()
 
 	var cat Catalog
-	results, err := c.exec(ctx, queries.defaultSchema, 1)
+	results, err := c.exec(ctx, queries.defaultSchema, 1, false)
 	if err != nil {
 		return Catalog{}, asError(err)
 	}
@@ -169,7 +169,7 @@ func LoadCatalog(ctx context.Context, t Target) (Catalog, error) {
 		cat.DefaultSchema = *rows[0][0]
 	}
 
-	results, err = c.exec(ctx, queries.schemas, maxCatalogColumns)
+	results, err = c.exec(ctx, queries.schemas, maxCatalogColumns, false)
 	if err != nil {
 		return Catalog{}, asError(err)
 	}
@@ -180,7 +180,7 @@ func LoadCatalog(ctx context.Context, t Target) (Catalog, error) {
 		}
 	}
 
-	results, err = c.exec(ctx, queries.columns, maxCatalogColumns)
+	results, err = c.exec(ctx, queries.columns, maxCatalogColumns, false)
 	if err != nil {
 		return Catalog{}, asError(err)
 	}
@@ -192,7 +192,7 @@ func LoadCatalog(ctx context.Context, t Target) (Catalog, error) {
 	optional := func(sql string, add func([]Schema, [][]*string)) {
 		octx, cancel := context.WithTimeout(ctx, optionalQueryTimeout)
 		defer cancel()
-		if results, err := c.exec(octx, sql, maxCatalogColumns); err == nil {
+		if results, err := c.exec(octx, sql, maxCatalogColumns, false); err == nil {
 			add(cat.Schemas, results[0].Rows)
 		}
 	}

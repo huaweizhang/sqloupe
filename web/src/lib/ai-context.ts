@@ -1,4 +1,4 @@
-import type { Catalog, CatalogTable, Driver } from "../api/types";
+import type { Catalog, CatalogTable, Cell, Column, Driver } from "../api/types";
 import { driverLabel } from "./format";
 
 /** Where the editor stands: its text, selection and cursor (offsets). */
@@ -173,14 +173,70 @@ export interface LastError {
  * The user's message as sent to the model: the editor as it is now (and the
  * last error) ahead of what the user typed.
  */
-export function userContent(text: string, editor: EditorSnapshot, lastError?: LastError): string {
+export function userContent(text: string, editor: EditorSnapshot, lastError?: LastError, result?: string): string {
   const parts = [`<editor>\n${describeEditor(editor)}\n</editor>`];
   if (lastError) {
     const statement = lastError.statement ? `\n出错的语句：\n${clip(lastError.statement, STATEMENT_BUDGET)}` : "";
     parts.push(`<error>\n上次执行报错：${lastError.message}${statement}\n</error>`);
   }
+  if (result) parts.push(`<result>\n${result}\n</result>`);
   parts.push(text);
   return parts.join("\n\n");
+}
+
+/** A result the user chose to show the model, as it appears in the grid. */
+export interface SharedResult {
+  /** The statement that produced it. */
+  statement: string;
+  columns: Column[];
+  /** The rows as shown: sorted and filtered like the grid. */
+  rows: Cell[][];
+  /** Rows loaded, before filtering. */
+  loaded: number;
+  rowCount: number;
+  rowCountAtLeast?: boolean;
+  /** How the grid was sorted and filtered, in words; "" if it was not. */
+  view: string;
+}
+
+export const SHARED_ROWS = 5;
+const SHARED_COLUMNS = 50;
+const SHARED_CELL = 200;
+
+/**
+ * The part of a result that goes to the model when the user asks: the
+ * statement, the columns, how many rows, and the first few rows, with long
+ * values cut short.
+ */
+export function describeResult(r: SharedResult): string {
+  const total = r.rowCountAtLeast
+    ? `至少 ${r.rowCount} 行（读到行数上限就停止了，没有统计总数），加载了 ${r.loaded} 行`
+    : r.loaded < r.rowCount
+      ? `共 ${r.rowCount} 行，只加载了前 ${r.loaded} 行`
+      : `共 ${r.rowCount} 行`;
+  const columns = r.columns.slice(0, SHARED_COLUMNS);
+  const moreColumns = r.columns.length > columns.length ? `……另有 ${r.columns.length - columns.length} 列未附上` : "";
+  const lines = [
+    "用户附上了这次查询的结果概况：",
+    "<sql>",
+    clip(r.statement, STATEMENT_BUDGET),
+    "</sql>",
+    total + "。",
+    `列（${r.columns.length} 列）：${columns.map((c) => `${c.name} ${c.type}`).join(", ")}${moreColumns}`,
+  ];
+  if (r.view) lines.push(`表格里${r.view}，剩 ${r.rows.length} 行。`);
+  if (r.rows.length === 0) {
+    lines.push("没有数据行。");
+    return lines.join("\n");
+  }
+  const cell = (v: Cell) => (v === null ? "NULL" : clean(v, SHARED_CELL).replace(/\t/g, " "));
+  const shown = r.rows.slice(0, SHARED_ROWS);
+  lines.push(
+    `前 ${shown.length} 行（制表符分隔，NULL 即空值，过长的值已截断）：`,
+    columns.map((c) => c.name).join("\t"),
+    ...shown.map((row) => row.slice(0, columns.length).map(cell).join("\t")),
+  );
+  return lines.join("\n");
 }
 
 export function describeEditor({ doc, from, to, head }: EditorSnapshot): string {

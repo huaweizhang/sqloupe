@@ -104,6 +104,9 @@ func run(log *slog.Logger, addr, dataDir string, keyMode secret.Mode, open bool,
 	}
 	// Cancel running queries first so in-flight requests can finish, then wait
 	// for them before the store is closed by the deferred calls.
+	if open := sessions.Transactions(); len(open) > 0 {
+		log.Warn("rolling back open transactions on exit", "tabs", len(open))
+	}
 	sessions.CloseAll()
 	shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

@@ -417,3 +417,29 @@ function lineSpan(doc: string, { from, insert }: EditorChange): string {
 /** Applies a change to text (what the editor does, for tabs not on screen). */
 export const applyChange = (doc: string, { from, to, insert }: EditorChange) =>
   doc.slice(0, from) + insert + doc.slice(to);
+
+/**
+ * explain_sql: the plan of one statement, from the server, which refuses
+ * anything but a plain EXPLAIN of a single statement.
+ */
+export async function explainSql(
+  rawArgs: string,
+  explain: (sql: string) => Promise<{ plan?: string; error?: string }>,
+): Promise<ToolOutcome> {
+  const label = toolLabel("explain_sql");
+  let sql: unknown;
+  try {
+    sql = (JSON.parse(rawArgs || "{}") as Record<string, unknown>)?.sql;
+  } catch {
+    return failure(`参数不是合法的 JSON 对象：${rawArgs.slice(0, 200)}`, t().tools.badArgs(label));
+  }
+  if (typeof sql !== "string" || sql.trim() === "") return failure("sql 不能为空", t().tools.noContent(label));
+  try {
+    const { plan, error } = await explain(sql);
+    if (error !== undefined) return failure(`无法取得执行计划：${error}`, t().tools.explainFailed(error));
+    return { ok: true, result: `执行计划（没有执行语句）：\n${plan ?? ""}`, note: t().tools.explained };
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    return failure(`无法取得执行计划：${message}`, t().tools.explainFailed(message));
+  }
+}

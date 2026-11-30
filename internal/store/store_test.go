@@ -261,6 +261,35 @@ func TestDeleteHistoryEntry(t *testing.T) {
 	}
 }
 
+func TestClearHistoryOfOneConnection(t *testing.T) {
+	s, _ := openTestStore(t)
+	a, _ := s.CreateConnection(ctx, pgInput(nil))
+	b, _ := s.CreateConnection(ctx, pgInput(nil))
+	for _, id := range []int64{a.ID, b.ID, a.ID} {
+		s.AddHistory(ctx, HistoryEntry{ConnectionID: &id, ConnectionName: "pg", SQL: "select 1", Status: "ok", StartedAt: time.Now()})
+	}
+	if list, _ := s.ListHistory(ctx, HistoryFilter{}); list[0].RowCountAtLeast {
+		t.Fatal("rowCountAtLeast set without being asked")
+	}
+	s.AddHistory(ctx, HistoryEntry{ConnectionID: &a.ID, ConnectionName: "pg", SQL: "select big", Status: "ok", RowCount: 1001, RowCountAtLeast: true, StartedAt: time.Now()})
+	if list, _ := s.ListHistory(ctx, HistoryFilter{Limit: 1}); !list[0].RowCountAtLeast || list[0].RowCount != 1001 {
+		t.Fatalf("rowCountAtLeast not kept: %+v", list[0])
+	}
+	if err := s.ClearHistory(ctx, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	left, _ := s.ListHistory(ctx, HistoryFilter{})
+	if len(left) != 1 || *left[0].ConnectionID != b.ID {
+		t.Fatalf("history after clearing one connection = %+v", left)
+	}
+	if err := s.ClearHistory(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := s.ListHistory(ctx, HistoryFilter{}); len(left) != 0 {
+		t.Fatalf("history after clearing all = %+v", left)
+	}
+}
+
 func TestSettingsDefaultsAndRoundTrip(t *testing.T) {
 	s, _ := openTestStore(t)
 	st, err := s.GetSettings(ctx)

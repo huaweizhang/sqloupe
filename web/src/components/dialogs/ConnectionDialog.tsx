@@ -5,7 +5,7 @@ import { createStore } from "solid-js/store";
 import type { Connection, ConnectionInput, ConnectionSettings, Driver, PingResult, TLSMode } from "../../api/types";
 import { api } from "../../api/client";
 import { connectionColors, defaultPort, driverLabel } from "../../lib/format";
-import { connectionTabs, deleteConnection, saveConnection } from "../../state/app";
+import { connectionTabs, deleteConnection, openTransactionCount, saveConnection } from "../../state/app";
 import { errorMessage, reportError, toast } from "../../state/toast";
 import { editingConnection, setEditingConnection } from "../../state/ui";
 import { Button, Spinner } from "../ui/Button";
@@ -90,7 +90,7 @@ function ConnectionForm(props: { connection?: Connection; onClose: () => void })
     e.preventDefault();
     setSaving(true);
     try {
-      await saveConnection(input(), editing?.id);
+      if (!(await saveConnection(input(), editing?.id))) return; // kept the open transactions
       toast(editing ? t().connectionDialog.updated : t().connectionDialog.saved, "success");
       props.onClose();
     } catch (err) {
@@ -101,8 +101,11 @@ function ConnectionForm(props: { connection?: Connection; onClose: () => void })
   };
 
   // Its tabs go with it, and the SQL in them.
+  // Open transactions are rolled back with them.
   const deletePrompt = () => {
     const queries = editing ? connectionTabs(editing.id).length : 0;
+    const open = editing ? openTransactionCount(editing.id) : 0;
+    if (open > 0) return t().connectionDialog.deleteWithTransactions(queries, open);
     return queries > 0 ? t().connectionDialog.deleteWithQueries(queries) : t().connectionDialog.confirmDelete;
   };
 

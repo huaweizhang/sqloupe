@@ -90,10 +90,11 @@ func quotePostgres(ident string) string {
 	return `"` + strings.ReplaceAll(ident, `"`, `""`) + `"`
 }
 
-func (c *postgresConn) exec(ctx context.Context, sql string, rowLimit int) ([]Result, error) {
+func (c *postgresConn) exec(ctx context.Context, sql string, rowLimit int, stopEarly bool) ([]Result, error) {
 	mrr := c.pg.Exec(ctx, sql)
 	results := []Result{}
 	start := time.Now()
+	stopped := false // a cancel request went out for the early stop
 
 	for mrr.NextResult() {
 		rr := mrr.ResultReader()
@@ -102,9 +103,31 @@ func (c *postgresConn) exec(ctx context.Context, sql string, rowLimit int) ([]Re
 			res.RowCount++
 			if len(res.Rows) < rowLimit {
 				res.Rows = append(res.Rows, textRow(rr.Values()))
+			} else if stopEarly && !stopped {
+				// A row beyond the limit: enough is known. CancelRequest
+				// returns once the server has taken the request, so it lands
+				// on this statement, never on the next one; rows already on
+				// their way are still read and counted.
+				stopped = true
+				if c.pg.CancelRequest(ctx) != nil {
+					stopped = false // read to the end instead
+					stopEarly = false
+				}
 			}
 		}
 		tag, err := rr.Close()
+		if err != nil && stopped && isQueryCanceled(err) {
+			// The statement was cancelled by the early stop, not by the user.
+			res.Truncated = true
+			res.RowCountAtLeast = true
+			res.Command = fmt.Sprintf("SELECT %d", res.RowCount)
+			res.DurationMs = millis(time.Since(start))
+			results = append(results, res)
+			if err := mrr.Close(); err != nil && !isQueryCanceled(err) {
+				return results, postgresError(err)
+			}
+			return results, nil
+		}
 		if err != nil {
 			mrr.Close()
 			return results, postgresError(err)
@@ -117,6 +140,28 @@ func (c *postgresConn) exec(ctx context.Context, sql string, rowLimit int) ([]Re
 		start = time.Now()
 	}
 	return results, postgresError(mrr.Close())
+}
+
+// isQueryCanceled reports PostgreSQL's query_canceled error (57014).
+func isQueryCanceled(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "57014"
+}
+
+// txState reads the transaction status of the last ReadyForQuery.
+func (c *postgresConn) txState() TxState {
+	switch c.pg.TxStatus() {
+	case 'T':
+		return TxActive
+	case 'E':
+		return TxFailed
+	default:
+		return TxNone
+	}
+}
+
+func (c *postgresConn) stopsEarly(sql string) bool {
+	return c.pg.TxStatus() == 'I' && stopsSafely(sql, "postgres")
 }
 
 func (c *postgresConn) serverVersion() string {

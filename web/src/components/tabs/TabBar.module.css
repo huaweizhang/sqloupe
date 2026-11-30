@@ -68,6 +68,19 @@
   height: 7px;
   border-radius: 50%;
 }
+/* An open transaction: a ring beside the connection's dot. */
+.tx {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-left: -2px;
+  border: 2px solid var(--warning);
+  border-radius: 50%;
+}
+.txFailed {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+}
 .pulse {
   animation: pulse 1s ease-in-out infinite;
 }

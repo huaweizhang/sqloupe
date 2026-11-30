@@ -1,14 +1,16 @@
+import History from "lucide-solid/icons/rotate-ccw-clock";
 import Lock from "lucide-solid/icons/lock";
 import Play from "lucide-solid/icons/play";
 import Sparkles from "lucide-solid/icons/sparkles";
 import Square from "lucide-solid/icons/square";
-import { createMemo, For, Show } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import type { Connection, Tab } from "../../api/types";
 import { t } from "../../i18n";
-import { cancelRun, runOf, setTabDatabase } from "../../state/app";
+import { cancelRun, endTransaction, runOf, setTabDatabase, state } from "../../state/app";
 import { catalogOf } from "../../state/catalog";
 import { chatOpen, toggleChat } from "../../state/ui";
-import { Button } from "../ui/Button";
+import { HistoryDialog } from "../dialogs/HistoryDialog";
+import { Button, IconButton } from "../ui/Button";
 import styles from "./Workspace.module.css";
 
 interface ToolbarProps {
@@ -19,6 +21,7 @@ interface ToolbarProps {
 
 export function Toolbar(props: ToolbarProps) {
   const running = () => runOf(props.tab.id)?.status === "running";
+  const [historyOpen, setHistoryOpen] = createSignal(false);
 
   return (
     <div class={styles.toolbar}>
@@ -28,6 +31,26 @@ export function Toolbar(props: ToolbarProps) {
         <span class={styles.readOnly}>
           <Lock /> {t().toolbar.readOnly}
         </span>
+      </Show>
+
+      <Show when={state.transactions[props.tab.id]}>
+        {(tx) => (
+          <span
+            class={styles.tx}
+            classList={{ [styles.txFailed]: tx() === "failed" }}
+            title={t().transaction.badgeHint[tx()]}
+          >
+            {t().transaction.badge[tx()]}
+            <Show when={tx() === "active"}>
+              <button type="button" disabled={running()} onClick={() => void endTransaction(props.tab.id, "COMMIT")}>
+                {t().transaction.commit}
+              </button>
+            </Show>
+            <button type="button" disabled={running()} onClick={() => void endTransaction(props.tab.id, "ROLLBACK")}>
+              {t().transaction.rollback}
+            </button>
+          </span>
+        )}
       </Show>
 
       <span class={styles.spacer} />
@@ -49,6 +72,16 @@ export function Toolbar(props: ToolbarProps) {
           <Square /> {t().common.stop}
         </Button>
       </Show>
+
+      <IconButton title={t().history.open} onClick={() => setHistoryOpen(true)}>
+        <History />
+      </IconButton>
+      <HistoryDialog
+        open={historyOpen()}
+        tab={props.tab}
+        connection={props.connection}
+        onClose={() => setHistoryOpen(false)}
+      />
 
       <button
         type="button"

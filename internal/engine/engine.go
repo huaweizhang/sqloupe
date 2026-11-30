@@ -45,14 +45,17 @@ type Column struct {
 
 // Result is the outcome of one statement (or one result set of it).
 type Result struct {
-	Statement    int         `json:"statement"`         // index into the submitted statements
-	Columns      []Column    `json:"columns,omitempty"` // empty for commands such as UPDATE
-	Rows         [][]*string `json:"rows,omitempty"`
-	RowCount     int64       `json:"rowCount"`  // rows the server returned; may exceed len(Rows)
-	Truncated    bool        `json:"truncated"` // Rows holds only the first RowLimit rows
-	Command      string      `json:"command"`   // e.g. "UPDATE 3" (postgres) or "OK" (mysql)
-	AffectedRows int64       `json:"affectedRows"`
-	DurationMs   float64     `json:"durationMs"`
+	Statement int         `json:"statement"`         // index into the submitted statements
+	Columns   []Column    `json:"columns,omitempty"` // empty for commands such as UPDATE
+	Rows      [][]*string `json:"rows,omitempty"`
+	RowCount  int64       `json:"rowCount"`  // rows the server returned; may exceed len(Rows)
+	Truncated bool        `json:"truncated"` // Rows holds only the first RowLimit rows
+	// RowCountAtLeast is set when reading stopped early, once more rows than
+	// the limit had arrived: RowCount is then only a lower bound.
+	RowCountAtLeast bool    `json:"rowCountAtLeast,omitempty"`
+	Command         string  `json:"command"` // e.g. "UPDATE 3" (postgres) or "OK" (mysql)
+	AffectedRows    int64   `json:"affectedRows"`
+	DurationMs      float64 `json:"durationMs"`
 }
 
 // Error is a database error with whatever detail the server provided.
@@ -77,11 +80,30 @@ func asError(err error) *Error {
 	return &Error{Message: err.Error()}
 }
 
+// TxState says whether a session holds an open transaction.
+type TxState string
+
+const (
+	TxNone   TxState = ""       // no transaction open
+	TxActive TxState = "active" // inside BEGIN … COMMIT
+	// TxFailed is a PostgreSQL transaction that hit an error: it refuses
+	// everything until ROLLBACK.
+	TxFailed TxState = "failed"
+)
+
 // conn is one live database connection, implemented per driver.
 type conn interface {
 	// exec runs a single statement and returns its result sets (usually one).
-	// Only the first rowLimit rows of each result set are kept.
-	exec(ctx context.Context, sql string, rowLimit int) ([]Result, error)
+	// Only the first rowLimit rows of each result set are kept; with
+	// stopEarly the statement is cancelled once a row beyond them arrives,
+	// instead of being read to the end.
+	exec(ctx context.Context, sql string, rowLimit int, stopEarly bool) ([]Result, error)
+	// txState reports the transaction state after the last statement. It
+	// reads driver state, so only the goroutine running statements may call it.
+	txState() TxState
+	// stopsEarly reports whether sql, the next statement, may stop early: it
+	// only reads, and runs outside a transaction without opening one.
+	stopsEarly(sql string) bool
 	// useDatabase makes unqualified names resolve in name: a database in
 	// MySQL, a schema in PostgreSQL. "" goes back to the connection's default
 	// if an earlier call changed it.

@@ -73,6 +73,42 @@ export const en: Messages = {
     pickerTitle: (noun) => `The ${noun} the query runs in; once picked, table names need no ${noun} prefix`,
   },
 
+  transaction: {
+    tabHint: { active: "Open transaction", failed: "Failed transaction: roll it back" },
+    badge: { active: "Transaction open", failed: "Transaction failed" },
+    badgeHint: {
+      active: "This tab's session has an open transaction; its locks are held until it is committed or rolled back",
+      failed: "A statement in the transaction failed; the session refuses everything else until it is rolled back",
+    },
+    commit: "Commit",
+    rollback: "Roll back",
+    confirmTitle: "Open transaction",
+    confirmMessage: (tabs, action) =>
+      `${tabs.map((t) => `“${t}”`).join(", ")} ${tabs.length === 1 ? "has" : "have"} an open transaction. ` +
+      `${action} closes its connection, and the transaction's changes are rolled back.`,
+    confirmButton: "Roll back and continue",
+    actionClose: "Closing the tab",
+    actionSave: "Saving the connection",
+  },
+
+  history: {
+    open: "History",
+    title: "History",
+    search: "Search SQL",
+    allConnections: "All connections",
+    empty: "Nothing has been run yet",
+    noMatch: "No matching entries",
+    loadMore: "Load more",
+    insertHint: "Insert into the editor (selected, so ⌘↵ runs it)",
+    deleteEntry: "Delete this entry",
+    clearConnection: "Clear this connection's history",
+    clearAll: "Clear every connection's history",
+    confirmClearConnection: (name) => `Clear all of ${name}'s history?`,
+    confirmClearAll: "Clear the history of every connection?",
+    cleared: "History cleared",
+    rowsAtLeast: (n) => `at least ${plural(n, "row", "rows")}`,
+  },
+
   workspace: {
     nothingToRun: "Nothing to run",
     resizeChat: "Resize the editor and AI chat",
@@ -101,6 +137,15 @@ export const en: Messages = {
     rows: (n) => plural(n, "row", "rows"),
     truncatedTitle: "The row limit can be changed in Settings",
     showing: (shown, total) => `Showing first ${shown} · ${plural(total, "row", "rows")} in total`,
+    showingAtLeast: (shown, total) => `Showing first ${shown} · at least ${plural(total, "row", "rows")}`,
+    stoppedTitle: "Reading stopped past the row limit, so the total was not counted. The limit is in Settings",
+    sortHint: "Click to sort (ascending, descending, off); only the loaded rows are sorted",
+    filterPlaceholder: "Filter",
+    filterLoadedOnly: "The result was cut off: only the loaded rows are filtered",
+    filtered: (shown, loaded) => `${shown} of ${loaded} rows match`,
+    askAI: "Ask AI",
+    askAIHint: (rows) =>
+      `Attach this result's columns, row count and first ${rows} rows to your next message to the AI`,
     copiedRows: (what) => `Copied ${what}`,
     copiedAll: (n, truncated) =>
       `Copied ${plural(n, "result", "results")}${truncated ? "; truncated results include only the loaded rows" : ""}`,
@@ -114,6 +159,8 @@ export const en: Messages = {
     allHint: "With each statement's SQL",
     copyAllJson: "Copy all as JSON",
     loadedOf: (loaded, total) => `first ${loaded} of ${plural(total, "row", "rows")} (the rest were not loaded)`,
+    loadedOfAtLeast: (loaded, total) =>
+      `first ${loaded} of at least ${plural(total, "row", "rows")} (the rest were not read)`,
     affected: (n) => `${plural(n, "row", "rows")} affected · `,
     cancelledTitle: "Query cancelled",
     cancelledBody: (done, duration) => `${plural(done, "result", "results")} finished in ${duration}`,
@@ -147,6 +194,8 @@ export const en: Messages = {
     updated: "Connection updated",
     saved: "Connection saved",
     deleteWithQueries: (n) => `Delete together with ${plural(n, "query", "queries")}?`,
+    deleteWithTransactions: (n, open) =>
+      `Delete together with ${plural(n, "query", "queries")}? ${open} of them ${open === 1 ? "has" : "have"} an open transaction, which will be rolled back`,
     confirmDelete: "Really delete?",
     deleted: "Connection deleted",
     editTitle: "Edit connection",
@@ -174,7 +223,8 @@ export const en: Messages = {
     title: "Settings",
     saved: "Settings saved",
     rowLimit: "Rows kept per result set",
-    rowLimitHint: "Rows beyond this are still read and counted, but not shown",
+    rowLimitHint:
+      "Outside a transaction, reading stops at the limit; inside one, every row is read and counted, but only these are shown",
     timeout: "Query timeout (seconds)",
     timeoutHint: "0 means no limit; on timeout the query is cancelled on the server",
     theme: "Theme",
@@ -225,6 +275,14 @@ export const en: Messages = {
       `The schema did not load${error ? ` (${error})` : ""}, and the AI needs it to write correct SQL. Refresh the schema on the left, then send again.`,
     tooManyRounds: (n) => `Stopped after more than ${n} tool calls in a row.`,
     connectionLost: "The connection to the server was lost; the answer is incomplete.",
+    attached: (result, columns, rows) =>
+      `${result} attached: ${plural(columns, "column", "columns")}, first ${plural(rows, "row", "rows")}`,
+    attachedHint:
+      "Goes to the AI with your next message: the statement, columns, row count and first rows (long values cut short); it is kept in this chat",
+    removeAttachment: "Don't attach this result",
+    usage: (prompt, cached, completion, requests) =>
+      `In ${prompt}${cached ? ` (${cached} cached)` : ""} · out ${completion} tokens · ${plural(requests, "request", "requests")}`,
+    usageHint: "Tokens used by this reply, as the model gateway reports them",
   },
 
   knowledge: {
@@ -247,6 +305,7 @@ export const en: Messages = {
       delete_knowledge: "Delete knowledge entry",
       read_knowledge: "Read knowledge base",
       describe_tables: "Describe tables",
+      explain_sql: "Show the query plan",
     },
     running: (label) => `${label}…`,
     failed: (label) => `${label}: failed`,
@@ -280,6 +339,8 @@ export const en: Messages = {
     knowledgeGoneTables: (label) => `${label}: names tables that don't exist`,
     notFound: (label) => `${label}: nothing found`,
     knowledgeFailed: "Saving to the knowledge base failed",
+    explained: "Looked at the query plan",
+    explainFailed: (error) => `Query plan: ${error}`,
   },
 
   time: {

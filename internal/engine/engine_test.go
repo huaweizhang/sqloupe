@@ -22,6 +22,7 @@ type dialect struct {
 	env        string
 	sleep      string // a statement that takes ~30s
 	series     string // returns 5000 rows
+	slowRows   string // returns many rows, slowly: reading them all takes minutes
 	values     string // one row: big int, decimal, timestamp, binary, json, null, empty string
 	wantValues []*string
 	createTemp string
@@ -36,6 +37,9 @@ var dialects = map[string]dialect{
 		env:    "SQLOUPE_TEST_POSTGRES",
 		sleep:  "SELECT pg_sleep(30)",
 		series: "SELECT g FROM generate_series(1, 5000) g",
+		// A row every 10ms: 30000 rows would take 5 minutes. Rows are wide so
+		// that the server's send buffer fills, and sends, after a few of them.
+		slowRows: "SELECT g, repeat('x', 1000), pg_sleep(0.01) FROM generate_series(1, 30000) g",
 		values: `SELECT 9007199254740993::int8, 12345678901234567890.123456789::numeric,
 			'2024-02-29 13:45:00+00'::timestamptz, '\xdeadbeef'::bytea, '{"a": [1, 2]}'::jsonb, NULL, ''`,
 		wantValues: strs("9007199254740993", "12345678901234567890.123456789",
@@ -47,9 +51,10 @@ var dialects = map[string]dialect{
 		leaveSchema:   "SET search_path TO public",
 	},
 	"mysql": {
-		env:    "SQLOUPE_TEST_MYSQL",
-		sleep:  "SELECT SLEEP(30)",
-		series: "WITH RECURSIVE s (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 5000) SELECT /*+ SET_VAR(cte_max_recursion_depth = 10000) */ n FROM s",
+		env:      "SQLOUPE_TEST_MYSQL",
+		sleep:    "SELECT SLEEP(30)",
+		series:   "WITH RECURSIVE s (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 5000) SELECT /*+ SET_VAR(cte_max_recursion_depth = 10000) */ n FROM s",
+		slowRows: "WITH RECURSIVE s (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 30000) SELECT /*+ SET_VAR(cte_max_recursion_depth = 40000) */ n, REPEAT('x', 1000), SLEEP(0.01) FROM s",
 		values: `SELECT CAST(9007199254740993 AS SIGNED), CAST('12345678901234567890.123456789' AS DECIMAL(40, 9)),
 			CAST('2024-02-29 13:45:00' AS DATETIME), X'DEADBEEF', JSON_OBJECT('a', JSON_ARRAY(1, 2)), NULL, ''`,
 		wantValues: strs("9007199254740993", "12345678901234567890.123456789",
@@ -95,11 +100,182 @@ func TestCommandsReportAffectedRows(t *testing.T) {
 func TestRowLimitTruncates(t *testing.T) {
 	forEachDriver(t, func(t *testing.T, d dialect, r *runner) {
 		r.rowLimit = 100
-		res := r.ok(d.series).Results[0]
-		if len(res.Rows) != 100 || res.RowCount != 5000 || !res.Truncated {
-			t.Fatalf("rows=%d rowCount=%d truncated=%v", len(res.Rows), res.RowCount, res.Truncated)
+		// Inside a transaction a cancel would abort it, so everything is read.
+		b := r.ok("BEGIN", d.series, "ROLLBACK")
+		res := b.Results[1]
+		if len(res.Rows) != 100 || res.RowCount != 5000 || !res.Truncated || res.RowCountAtLeast {
+			t.Fatalf("in a transaction: rows=%d rowCount=%d truncated=%v atLeast=%v",
+				len(res.Rows), res.RowCount, res.Truncated, res.RowCountAtLeast)
 		}
 	})
+}
+
+func TestRowLimitStopsEarly(t *testing.T) {
+	forEachDriver(t, func(t *testing.T, d dialect, r *runner) {
+		r.rowLimit = 100
+		start := time.Now()
+		b := r.ok(d.slowRows, "SELECT 7")
+		res := b.Results[0]
+		if len(res.Rows) != 100 || !res.Truncated || !res.RowCountAtLeast || res.RowCount < 101 {
+			t.Fatalf("rows=%d rowCount=%d truncated=%v atLeast=%v",
+				len(res.Rows), res.RowCount, res.Truncated, res.RowCountAtLeast)
+		}
+		if elapsed := time.Since(start); elapsed > 10*time.Second {
+			t.Fatalf("early stop took %s", elapsed)
+		}
+		if got := *b.Results[1].Rows[0][0]; got != "7" {
+			t.Fatalf("statement after the early stop = %s", got)
+		}
+		if b.Transaction != TxNone {
+			t.Fatalf("transaction = %q after the early stop", b.Transaction)
+		}
+	})
+}
+
+// The early stop's cancel must land on its own statement, never on the one
+// after it, also when the statement finished before the cancel arrived.
+func TestEarlyStopNeverHitsTheNextStatement(t *testing.T) {
+	forEachDriver(t, func(t *testing.T, d dialect, r *runner) {
+		r.rowLimit = 100
+		for i := 0; i < 40; i++ {
+			b := r.run(d.series, "SELECT 1", d.series, "SELECT 2")
+			if b.Status != StatusOK {
+				t.Fatalf("round %d: %s at statement %d: %+v", i, b.Status, b.ErrorStatement, b.Error)
+			}
+		}
+	})
+}
+
+func TestEarlyStopOnlyForReads(t *testing.T) {
+	cases := map[string]bool{
+		"SELECT * FROM t":                      true,
+		"  -- note\n/* block */ select 1":      true,
+		"WITH a AS (SELECT 1) SELECT * FROM a": true,
+		"TABLE t":                              true,
+		"SHOW TABLES":                          true,
+		"WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d": false,
+		"INSERT INTO t SELECT * FROM u RETURNING id":            false,
+		"UPDATE t SET a = 1 RETURNING *":                        false,
+		"SELECT * FROM t FOR UPDATE":                            false,
+		"SELECT a INTO new_t FROM t":                            false,
+		"CALL p()":                                              false,
+		"EXPLAIN ANALYZE DELETE FROM t":                         false,
+		"FETCH ALL FROM c":                                      false,
+		"/* unterminated SELECT":                                false,
+		"SELECT * FROM t; DROP TABLE t":                         false,
+		"SELECT * FROM t;":                                      true,
+	}
+	for sql, want := range cases {
+		for _, driver := range []string{"postgres", "mysql"} {
+			if got := stopsSafely(sql, driver); got != want {
+				t.Errorf("%s %q: stopsSafely = %v, want %v", driver, sql, got, want)
+			}
+		}
+	}
+	if stopsSafely("/*!50000 SELECT */ 1", "mysql") {
+		t.Error("an executable comment counts as safe")
+	}
+	if !stopsSafely("# hash comment\nSELECT 1", "mysql") {
+		t.Error("a MySQL # comment is not skipped")
+	}
+}
+
+func TestTransactionState(t *testing.T) {
+	forEachDriver(t, func(t *testing.T, d dialect, r *runner) {
+		if b := r.ok("SELECT 1"); b.Transaction != TxNone {
+			t.Fatalf("outside a transaction: %q", b.Transaction)
+		}
+		if b := r.ok("BEGIN"); b.Transaction != TxActive || r.session.TxState() != TxActive {
+			t.Fatalf("after BEGIN: %q / %q", b.Transaction, r.session.TxState())
+		}
+		b := r.run("SELEC oops")
+		want := TxActive // MySQL keeps the transaction going
+		if d.env == "SQLOUPE_TEST_POSTGRES" {
+			want = TxFailed
+		}
+		if b.Transaction != want {
+			t.Fatalf("after an error in the transaction: %q, want %q", b.Transaction, want)
+		}
+		if b := r.ok("ROLLBACK"); b.Transaction != TxNone {
+			t.Fatalf("after ROLLBACK: %q", b.Transaction)
+		}
+
+		// Closing the connection ends the transaction.
+		m := NewManager()
+		r.session = m.Session(5)
+		r.ok("BEGIN")
+		if got := m.Transactions(); got[5] != TxActive {
+			t.Fatalf("Transactions() = %v", got)
+		}
+		m.Disconnect(1)
+		if got := m.Transactions(); len(got) != 0 {
+			t.Fatalf("Transactions() after Disconnect = %v", got)
+		}
+	})
+}
+
+func TestExplain(t *testing.T) {
+	forEachDriver(t, func(t *testing.T, d dialect, r *runner) {
+		ctx := context.Background()
+		plan, err := Explain(ctx, r.target, "", "SELECT 1 + 1;")
+		if err != nil || plan == "" {
+			t.Fatalf("Explain = %q, %v", plan, err)
+		}
+
+		// Nothing that runs the statement, or another one, gets through.
+		r.ok("CREATE TABLE IF NOT EXISTS sqloupe_explain (id int)", "DELETE FROM sqloupe_explain", "INSERT INTO sqloupe_explain VALUES (1)")
+		t.Cleanup(func() { r.run("DROP TABLE IF EXISTS sqloupe_explain") })
+		for _, sql := range []string{
+			"ANALYZE SELECT 1",
+			"(ANALYZE) DELETE FROM sqloupe_explain",
+			"ANALYZE DELETE FROM sqloupe_explain",
+			"SELECT 1; DELETE FROM sqloupe_explain",
+			"DELETE FROM sqloupe_explain; SELECT 1",
+			"EXPLAIN ANALYZE DELETE FROM sqloupe_explain",
+			"DROP TABLE sqloupe_explain",
+		} {
+			if _, err := Explain(ctx, r.target, "", sql); err == nil {
+				t.Errorf("Explain(%q) succeeded", sql)
+			}
+		}
+		if d.env == "SQLOUPE_TEST_MYSQL" {
+			// An executable comment would turn the EXPLAIN into EXPLAIN ANALYZE.
+			sql := "/*!80018 ANALYZE */ SELECT * FROM sqloupe_explain"
+			if _, err := Explain(ctx, r.target, "", sql); err == nil {
+				t.Errorf("Explain(%q) succeeded", sql)
+			}
+		}
+		// A plain EXPLAIN plans without running anything. The connection is
+		// read-only, which MySQL also applies to EXPLAIN of a write.
+		writes := map[string]bool{"SQLOUPE_TEST_POSTGRES": true}[d.env]
+		if _, err := Explain(ctx, r.target, "", "DELETE FROM sqloupe_explain"); (err == nil) != writes {
+			t.Errorf("Explain(DELETE) = %v", err)
+		}
+		if _, err := Explain(ctx, r.target, "", "SELECT * FROM sqloupe_explain WHERE id = 1"); err != nil {
+			t.Errorf("Explain(SELECT) = %v", err)
+		}
+		if n := *r.ok("SELECT count(*) FROM sqloupe_explain").Results[0].Rows[0][0]; n != "1" {
+			t.Fatalf("%s rows left: something was executed", n)
+		}
+	})
+}
+
+func TestCheckExplainable(t *testing.T) {
+	for _, sql := range []string{"ANALYZE SELECT 1", "(ANALYZE) SELECT 1", "EXPLAIN SELECT 1", "DROP TABLE t", "/* x"} {
+		if checkExplainable("postgres", sql) == nil {
+			t.Errorf("postgres accepts %q", sql)
+		}
+	}
+	for _, sql := range []string{"/*!80018 ANALYZE */ SELECT 1", "SELECT /*M! 1 */ 1", "DESC t"} {
+		if checkExplainable("mysql", sql) == nil {
+			t.Errorf("mysql accepts %q", sql)
+		}
+	}
+	for _, sql := range []string{"-- why\nSELECT 1", "with a as (select 1) select * from a", "UPDATE t SET a = 1"} {
+		if err := checkExplainable("postgres", sql); err != nil {
+			t.Errorf("postgres refuses %q: %v", sql, err)
+		}
+	}
 }
 
 func TestErrorStopsBatch(t *testing.T) {

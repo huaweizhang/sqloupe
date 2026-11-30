@@ -6,11 +6,13 @@ import type {
   Catalog,
   Connection,
   ConnectionInput,
+  HistoryEntry,
   Knowledge,
   PingResult,
   Settings,
   Tab,
   TabPatch,
+  TxState,
 } from "./types";
 import { lang } from "../i18n";
 
@@ -70,6 +72,23 @@ export const api = {
     run: (id: number, statements: string[], source: string, database: string) =>
       request<Batch>("POST", `/api/tabs/${id}/run`, { statements, source, database }),
     cancel: (id: number) => request<{ cancelled: boolean }>("POST", `/api/tabs/${id}/cancel`),
+    /** The plan of one statement, without running it; a refusal or SQL error comes back as `error`. */
+    explain: (id: number, sql: string, database: string) =>
+      request<{ plan?: string; error?: string }>("POST", `/api/tabs/${id}/explain`, { sql, database }),
+    /** Tabs whose session holds an open transaction, by tab id. */
+    transactions: () => get<Record<string, TxState>>("/api/transactions"),
+  },
+
+  history: {
+    list: (q: { connectionId?: number; q?: string; before?: number; limit?: number }) => {
+      const params = new URLSearchParams();
+      for (const [key, value] of Object.entries(q)) if (value) params.set(key, String(value));
+      return get<HistoryEntry[]>(`/api/history?${params}`);
+    },
+    remove: (id: number) => request<void>("DELETE", `/api/history/${id}`),
+    /** Clears one connection's history, or every connection's without an id. */
+    clear: (connectionId?: number) =>
+      request<void>("DELETE", connectionId ? `/api/history?connectionId=${connectionId}` : "/api/history"),
   },
 
   settings: {

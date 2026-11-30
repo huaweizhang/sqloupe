@@ -35,8 +35,10 @@ func (s *Server) deleteHistory(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// clearHistory clears the history of ?connectionId=…, or all of it.
 func (s *Server) clearHistory(w http.ResponseWriter, r *http.Request) {
-	if err := s.store.ClearHistory(r.Context()); err != nil {
+	connectionID, _ := strconv.ParseInt(r.URL.Query().Get("connectionId"), 10, 64)
+	if err := s.store.ClearHistory(r.Context(), connectionID); err != nil {
 		s.fail(w, r, err)
 		return
 	}

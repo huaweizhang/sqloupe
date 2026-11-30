@@ -86,7 +86,7 @@ func (m *mysqlConn) useDatabase(ctx context.Context, name string) error {
 	return nil
 }
 
-func (m *mysqlConn) exec(ctx context.Context, sql string, rowLimit int) ([]Result, error) {
+func (m *mysqlConn) exec(ctx context.Context, sql string, rowLimit int, stopEarly bool) ([]Result, error) {
 	// go-mysql has no context support: cancel by killing the statement from a
 	// second connection, then wait for the kill before returning so it can
 	// never hit a later statement.
@@ -108,11 +108,22 @@ func (m *mysqlConn) exec(ctx context.Context, sql string, rowLimit int) ([]Resul
 
 	res := Result{}
 	var result mysql.Result
+	// The early stop kills the statement from another goroutine, like a
+	// cancel, and is waited for before returning for the same reason.
+	var early chan bool // reports whether the kill went through
+	defer func() {
+		if early != nil {
+			<-early
+		}
+	}()
 	err := m.c.ExecuteSelectStreaming(sql, &result,
 		func(row []mysql.FieldValue) error {
 			res.RowCount++
 			if len(res.Rows) < rowLimit {
 				res.Rows = append(res.Rows, mysqlRow(res.Columns, row))
+			} else if stopEarly && early == nil {
+				early = make(chan bool, 1)
+				go func() { early <- m.killQuery() == nil }()
 			}
 			return nil
 		},
@@ -120,11 +131,45 @@ func (m *mysqlConn) exec(ctx context.Context, sql string, rowLimit int) ([]Resul
 			res.Columns = mysqlColumns(r.Fields)
 			return nil
 		})
+	if err != nil && early != nil && isQueryInterrupted(err) && ctx.Err() == nil {
+		// Killed by the early stop, not by the user: the rows read are the
+		// result. Wait for the kill first so it cannot be confused with
+		// anything later.
+		if <-early {
+			early = nil
+			res.Truncated = true
+			res.RowCountAtLeast = true
+			res.DurationMs = millis(time.Since(start))
+			res.Command = fmt.Sprintf("SELECT %d", res.RowCount)
+			return []Result{res}, nil
+		}
+		early = nil
+	}
 	if err != nil {
 		return nil, m.fail(err)
 	}
 	finishMySQLResult(&res, &result, sql, start)
 	return []Result{res}, nil
+}
+
+// isQueryInterrupted reports ER_QUERY_INTERRUPTED (1317), what a statement
+// stopped by KILL QUERY ends with.
+func isQueryInterrupted(err error) bool {
+	var myErr *mysql.MyError
+	return errors.As(err, &myErr) && myErr.Code == mysql.ER_QUERY_INTERRUPTED
+}
+
+// txState: MySQL has no failed state, a transaction survives its errors.
+func (m *mysqlConn) txState() TxState {
+	if m.c.IsInTransaction() {
+		return TxActive
+	}
+	return TxNone
+}
+
+// stopsEarly: with autocommit off, the next statement opens a transaction.
+func (m *mysqlConn) stopsEarly(sql string) bool {
+	return !m.c.IsInTransaction() && m.c.IsAutoCommit() && stopsSafely(sql, "mysql")
 }
 
 // execMulti handles CALL, which can return several result sets. Each set is
@@ -187,17 +232,23 @@ func mysqlCommand(sql string, affected int64) string {
 // kill runs KILL QUERY for this connection's thread. If that is impossible
 // the socket is closed, which also unblocks the waiting read.
 func (m *mysqlConn) kill() {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	killer, err := dialMySQL(ctx, m.target)
-	if err == nil {
-		defer killer.Close()
-		_, err = killer.Execute(fmt.Sprintf("KILL QUERY %d", m.c.GetConnectionID()))
-	}
-	if err != nil {
+	if err := m.killQuery(); err != nil {
 		m.broken.Store(true)
 		m.c.Close()
 	}
+}
+
+// killQuery runs KILL QUERY for this connection's thread from a second one.
+func (m *mysqlConn) killQuery() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	killer, err := dialMySQL(ctx, m.target)
+	if err != nil {
+		return err
+	}
+	defer killer.Close()
+	_, err = killer.Execute(fmt.Sprintf("KILL QUERY %d", m.c.GetConnectionID()))
+	return err
 }
 
 // fail records whether err left the connection unusable. Server-reported

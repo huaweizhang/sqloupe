@@ -52,6 +52,9 @@ type Batch struct {
 	// database.
 	ErrorStatement int     `json:"errorStatement"`
 	DurationMs     float64 `json:"durationMs"`
+	// Transaction is the session's state once the batch is over, whatever
+	// the outcome: an error or a lost connection can end a transaction too.
+	Transaction TxState `json:"transaction,omitempty"`
 }
 
 // RowCount is the total number of rows returned across all result sets.
@@ -63,6 +66,17 @@ func (b Batch) RowCount() int64 {
 	return n
 }
 
+// RowCountAtLeast reports whether any result stopped reading early, which
+// makes RowCount a lower bound.
+func (b Batch) RowCountAtLeast() bool {
+	for _, r := range b.Results {
+		if r.RowCountAtLeast {
+			return true
+		}
+	}
+	return false
+}
+
 // Session pins one database connection to one editor tab.
 type Session struct {
 	running sync.Mutex // held for the whole of a batch
@@ -72,6 +86,9 @@ type Session struct {
 	conn   conn
 	cancel context.CancelCauseFunc
 	closed bool
+	// tx is the transaction state after the last batch, kept here because
+	// the driver's own may only be read by the goroutine running statements.
+	tx TxState
 }
 
 // Run executes req, reusing the session's connection when it still points at
@@ -104,7 +121,8 @@ func (s *Session) Run(ctx context.Context, req Request) (Batch, error) {
 	}
 	if err == nil {
 		for i, stmt := range req.Statements {
-			results, execErr := c.exec(ctx, stmt, req.RowLimit)
+			stopEarly := c.stopsEarly(stmt)
+			results, execErr := c.exec(ctx, stmt, req.RowLimit, stopEarly)
 			for j := range results {
 				results[j].Statement = i
 			}
@@ -127,8 +145,28 @@ func (s *Session) Run(ctx context.Context, req Request) (Batch, error) {
 		b.Status = statusOf(ctx)
 		b.Error = asError(err)
 	}
+	b.Transaction = s.saveTxState()
 	b.DurationMs = millis(time.Since(start))
 	return b, nil
+}
+
+// saveTxState records the transaction state of the session's connection;
+// without one there is no transaction. Called while running is held.
+func (s *Session) saveTxState() TxState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.tx = TxNone
+	if s.conn != nil && s.conn.alive() {
+		s.tx = s.conn.txState()
+	}
+	return s.tx
+}
+
+// TxState is the transaction state after the last batch.
+func (s *Session) TxState() TxState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.tx
 }
 
 // Cancel stops the running batch, if any.
@@ -152,6 +190,7 @@ func (s *Session) reset(final bool) {
 	s.mu.Lock()
 	c := s.conn
 	s.conn = nil
+	s.tx = TxNone
 	s.closed = s.closed || final
 	s.mu.Unlock()
 
@@ -201,6 +240,7 @@ func (s *Session) discard(c conn) {
 	s.mu.Lock()
 	if s.conn == c {
 		s.conn = nil
+		s.tx = TxNone
 	}
 	s.mu.Unlock()
 	c.close()
@@ -295,6 +335,19 @@ func (m *Manager) Disconnect(connectionID int64) {
 			s.reset(false)
 		}
 	}
+}
+
+// Transactions lists the tabs whose session holds an open transaction.
+func (m *Manager) Transactions() map[int64]TxState {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	open := map[int64]TxState{}
+	for id, s := range m.sessions {
+		if tx := s.TxState(); tx != TxNone {
+			open[id] = tx
+		}
+	}
+	return open
 }
 
 // CloseAll closes every session; used on shutdown.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -131,6 +132,59 @@ func (s *Server) runTab(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, batch)
 }
 
+// listTransactions reports the tabs whose session holds an open transaction,
+// by tab id. Sessions outlive a page reload, so the page asks on load.
+func (s *Server) listTransactions(w http.ResponseWriter, r *http.Request) {
+	open := map[string]engine.TxState{}
+	for id, tx := range s.engine.Transactions() {
+		open[strconv.FormatInt(id, 10)] = tx
+	}
+	writeJSON(w, http.StatusOK, open)
+}
+
+// explainTab shows the plan of one statement on the tab's connection, in
+// the given database, without running it. The AI's explain_sql tool calls
+// it; engine.Explain decides what may be explained. Nothing is recorded in
+// the history: the user did not run anything.
+func (s *Server) explainTab(w http.ResponseWriter, r *http.Request) {
+	tabID, err := pathID(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	var req struct {
+		SQL      string `json:"sql"`
+		Database string `json:"database"`
+	}
+	if err := decode(w, r, &req); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	ctx := r.Context()
+	tab, err := s.store.GetTab(ctx, tabID)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	conn, err := s.store.GetConnection(ctx, tab.ConnectionID)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	password, err := s.store.ConnectionPassword(ctx, conn.ID)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	plan, err := engine.Explain(ctx, target(conn.ConnectionSettings, password), req.Database, req.SQL)
+	if err != nil {
+		// Refusals and database errors are answers for the model, not faults.
+		writeJSON(w, http.StatusOK, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"plan": plan})
+}
+
 func (s *Server) cancelTab(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
@@ -144,13 +198,14 @@ func (s *Server) cancelTab(w http.ResponseWriter, r *http.Request) {
 // query the user is waiting for, so it is only logged.
 func (s *Server) record(ctx context.Context, conn store.Connection, sql string, b engine.Batch, started time.Time) {
 	entry := store.HistoryEntry{
-		ConnectionID:   &conn.ID,
-		ConnectionName: conn.Name,
-		SQL:            sql,
-		Status:         string(b.Status),
-		RowCount:       b.RowCount(),
-		DurationMs:     b.DurationMs,
-		StartedAt:      started,
+		ConnectionID:    &conn.ID,
+		ConnectionName:  conn.Name,
+		SQL:             sql,
+		Status:          string(b.Status),
+		RowCount:        b.RowCount(),
+		RowCountAtLeast: b.RowCountAtLeast(),
+		DurationMs:      b.DurationMs,
+		StartedAt:       started,
 	}
 	if b.Error != nil {
 		entry.Error = b.Error.Message

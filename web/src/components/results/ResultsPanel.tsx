@@ -4,8 +4,13 @@ import CircleX from "lucide-solid/icons/circle-x";
 import Clock from "lucide-solid/icons/clock";
 import ChevronDown from "lucide-solid/icons/chevron-down";
 import Copy from "lucide-solid/icons/copy";
-import { createSignal, For, Match, onCleanup, Show, Switch, type JSX } from "solid-js";
-import type { Batch, Result } from "../../api/types";
+import Search from "lucide-solid/icons/search";
+import Sparkles from "lucide-solid/icons/sparkles";
+import { createEffect, createMemo, createSignal, For, Match, on, onCleanup, Show, Switch, type JSX } from "solid-js";
+import type { Batch, Cell, Result } from "../../api/types";
+import { describeResult, SHARED_ROWS } from "../../lib/ai-context";
+import { nextSort, viewRows, type Sort } from "../../lib/result-view";
+import { attachResult } from "../../state/ai";
 import { downloadText, resultsToJSON, toDelimited, toJSON } from "../../lib/export";
 import { formatCount, formatDuration } from "../../lib/format";
 import { runOf, selectResult, state, type Run } from "../../state/app";
@@ -45,6 +50,57 @@ function Outcome(props: { run: Run; batch: Batch; tabId: number }) {
   const showsError = () => props.run.selected === props.batch.results.length;
   const tabCount = () => props.batch.results.length + (props.batch.error ? 1 : 0);
 
+  // Sorting and filtering of the shown result, over its loaded rows. Each
+  // result starts unsorted and unfiltered.
+  const [sort, setSort] = createSignal<Sort>();
+  const [filter, setFilter] = createSignal("");
+  createEffect(
+    on(
+      result,
+      () => {
+        setSort(undefined);
+        setFilter("");
+      },
+      { defer: true },
+    ),
+  );
+  const shown = createMemo<Cell[][]>(() => {
+    const r = result();
+    const rows = r?.rows ?? [];
+    if (!r?.columns || (!sort() && !filter().trim())) return rows;
+    return viewRows(r.columns, rows, sort(), filter()).map((i) => rows[i]);
+  });
+  const view: View = {
+    rows: shown,
+    filtered: () => filter().trim() !== "",
+    describe: () => {
+      const r = result();
+      const s = sort();
+      const parts = [
+        filter().trim() && `筛选了含“${filter().trim()}”的行`,
+        s && r?.columns?.[s.column] && `按 ${r.columns[s.column].name} ${s.dir === "asc" ? "升序" : "降序"}排列`,
+      ];
+      return parts.filter(Boolean).join("、");
+    },
+  };
+
+  const askAI = () => {
+    const r = result()!;
+    const rows = shown();
+    attachResult(props.tabId, {
+      content: describeResult({
+        statement: props.run.statements[r.statement]?.text ?? "",
+        columns: r.columns!,
+        rows,
+        loaded: r.rows?.length ?? 0,
+        rowCount: r.rowCount,
+        rowCountAtLeast: r.rowCountAtLeast,
+        view: view.describe(),
+      }),
+      label: t().chat.attached(label(r, props.run.selected), r.columns!.length, Math.min(rows.length, SHARED_ROWS)),
+    });
+  };
+
   return (
     <>
       <header class={styles.bar}>
@@ -75,18 +131,45 @@ function Outcome(props: { run: Run; batch: Batch; tabId: number }) {
         </Show>
 
         <div class={styles.meta}>
-          <Show when={result()}>{(r) => <ResultMeta result={r()} />}</Show>
+          <Show when={result()}>{(r) => <ResultMeta result={r()} view={view} />}</Show>
           <Show when={showsError()}>
             <span>{formatDuration(props.batch.durationMs)}</span>
           </Show>
         </div>
 
-        <CopyMenu run={props.run} batch={props.batch} result={result()} />
+        <Show when={result()?.columns && (result()!.rows?.length ?? 0) > 0}>
+          <label class={styles.filter} title={result()!.truncated ? t().results.filterLoadedOnly : undefined}>
+            <Search />
+            <input
+              type="search"
+              placeholder={t().results.filterPlaceholder}
+              aria-label={t().results.filterPlaceholder}
+              spellcheck={false}
+              value={filter()}
+              onInput={(e) => setFilter(e.currentTarget.value)}
+            />
+          </label>
+        </Show>
+
+        <Show when={result()?.columns}>
+          <button type="button" class={styles.askAI} title={t().results.askAIHint(SHARED_ROWS)} onClick={askAI}>
+            <Sparkles /> {t().results.askAI}
+          </button>
+        </Show>
+
+        <CopyMenu run={props.run} batch={props.batch} result={result()} view={view} />
       </header>
 
       <Switch>
         <Match when={result()?.columns && result()}>
-          {(r) => <ResultGrid columns={r().columns!} rows={r().rows ?? []} />}
+          {(r) => (
+            <ResultGrid
+              columns={r().columns!}
+              rows={shown()}
+              sort={sort()}
+              onSort={(column) => setSort((current) => nextSort(current, column))}
+            />
+          )}
         </Match>
         <Match when={result()}>{(r) => <CommandSummary result={r()} />}</Match>
         <Match when={showsError()}>
@@ -121,15 +204,34 @@ function Chip(props: { active: boolean; tone?: "danger" | "warning"; onClick: ()
   );
 }
 
-function ResultMeta(props: { result: Result }) {
+/** The grid's sorted and filtered rows. */
+interface View {
+  rows: () => Cell[][];
+  filtered: () => boolean;
+  /** How the rows were sorted and filtered, for the model. */
+  describe: () => string;
+}
+
+function ResultMeta(props: { result: Result; view: View }) {
+  const loaded = () => props.result.rows?.length ?? 0;
   return (
     <>
+      <Show when={props.view.filtered()}>
+        <span class={styles.filtered}>
+          {t().results.filtered(formatCount(props.view.rows().length), formatCount(loaded()))}
+        </span>
+      </Show>
       <Show
         when={props.result.truncated}
         fallback={<Show when={props.result.columns}>{t().results.rows(formatCount(props.result.rowCount))}</Show>}
       >
-        <span class={styles.truncated} title={t().results.truncatedTitle}>
-          {t().results.showing(formatCount(props.result.rows?.length ?? 0), formatCount(props.result.rowCount))}
+        <span
+          class={styles.truncated}
+          title={props.result.rowCountAtLeast ? t().results.stoppedTitle : t().results.truncatedTitle}
+        >
+          {props.result.rowCountAtLeast
+            ? t().results.showingAtLeast(formatCount(loaded()), formatCount(props.result.rowCount))
+            : t().results.showing(formatCount(loaded()), formatCount(props.result.rowCount))}
         </span>
       </Show>
       <span>{formatDuration(props.result.durationMs)}</span>
@@ -137,7 +239,7 @@ function ResultMeta(props: { result: Result }) {
   );
 }
 
-function CopyMenu(props: { run: Run; batch: Batch; result: Result | undefined }) {
+function CopyMenu(props: { run: Run; batch: Batch; result: Result | undefined; view: View }) {
   const tables = () => props.batch.results.filter((r) => r.columns);
   const current = () => (props.result?.columns ? props.result : undefined);
 
@@ -150,17 +252,19 @@ function CopyMenu(props: { run: Run; batch: Batch; result: Result | undefined })
     }
   };
 
+  // The current result goes as the grid shows it: sorted and filtered.
   const copyCurrent = (format: "json" | "tsv") => {
     const r = current()!;
-    const rows = r.rows ?? [];
+    const rows = props.view.rows();
     const text = format === "json" ? toJSON(r.columns!, rows) : toDelimited(r.columns!, rows, "\t");
-    copy(text, t().results.copiedRows(describeRows(r)));
+    const what = props.view.filtered() ? t().results.rows(formatCount(rows.length)) : describeRows(r);
+    copy(text, t().results.copiedRows(what));
   };
 
   const exportCsv = () => {
     const r = current()!;
     // A BOM makes Excel read the file as UTF-8.
-    downloadText(`result-${Date.now()}.csv`, "\ufeff" + toDelimited(r.columns!, r.rows ?? [], ","), "text/csv");
+    downloadText(`result-${Date.now()}.csv`, "\ufeff" + toDelimited(r.columns!, props.view.rows(), ","), "text/csv");
   };
 
   const copyAll = () => {
@@ -216,9 +320,10 @@ function CopyMenu(props: { run: Run; batch: Batch; result: Result | undefined })
 
 function describeRows(r: Result) {
   const loaded = r.rows?.length ?? 0;
-  return r.truncated
-    ? t().results.loadedOf(formatCount(loaded), formatCount(r.rowCount))
-    : t().results.rows(formatCount(loaded));
+  if (!r.truncated) return t().results.rows(formatCount(loaded));
+  return r.rowCountAtLeast
+    ? t().results.loadedOfAtLeast(formatCount(loaded), formatCount(r.rowCount))
+    : t().results.loadedOf(formatCount(loaded), formatCount(r.rowCount));
 }
 
 function CommandSummary(props: { result: Result }) {

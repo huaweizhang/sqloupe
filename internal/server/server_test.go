@@ -187,3 +187,34 @@ func TestHistoryTextFallsBackToStatements(t *testing.T) {
 		t.Fatalf("historyText = %q", got)
 	}
 }
+
+func TestExplainRefusesWithoutConnecting(t *testing.T) {
+	h := newTestServer(t)
+	conn := `{"name":"down","driver":"postgres","host":"127.0.0.1","port":1,"username":"u","password":null,"database":"","tls":"disable","color":"","readOnly":false}`
+	if rec := call(h, "POST", "/api/connections", conn); rec.Code != 201 {
+		t.Fatalf("create connection: %d %s", rec.Code, rec.Body)
+	}
+	call(h, "POST", "/api/tabs", `{"title":"q","connectionId":1}`)
+
+	// Refused before any connection is made (nothing listens on port 1).
+	rec := call(h, "POST", "/api/tabs/1/explain", `{"sql":"ANALYZE SELECT 1","database":""}`)
+	var out struct{ Plan, Error string }
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || rec.Code != 200 {
+		t.Fatalf("explain: %d %s", rec.Code, rec.Body)
+	}
+	if out.Plan != "" || !strings.Contains(out.Error, "only SELECT") {
+		t.Fatalf("explain = %+v", out)
+	}
+	// Explaining is not running: nothing goes into the history.
+	if list := call(h, "GET", "/api/history", ""); strings.TrimSpace(list.Body.String()) != "[]" {
+		t.Fatalf("history = %s", list.Body)
+	}
+}
+
+func TestTransactionsStartEmpty(t *testing.T) {
+	h := newTestServer(t)
+	rec := call(h, "GET", "/api/transactions", "")
+	if rec.Code != 200 || strings.TrimSpace(rec.Body.String()) != "{}" {
+		t.Fatalf("transactions: %d %s", rec.Code, rec.Body)
+	}
+}

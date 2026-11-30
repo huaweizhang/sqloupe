@@ -2,6 +2,7 @@ import { createEffect, onCleanup, onMount, Show } from "solid-js";
 import Plus from "lucide-solid/icons/plus";
 import { activeTab, flushPendingSaves, init, selectedConnection, state } from "../state/app";
 import { reportError } from "../state/toast";
+import { ConfirmDialog } from "./dialogs/ConfirmDialog";
 import { ConnectionDialog } from "./dialogs/ConnectionDialog";
 import { SettingsDialog } from "./dialogs/SettingsDialog";
 import { Sidebar } from "./sidebar/Sidebar";
@@ -43,6 +44,7 @@ export function App() {
       </main>
       <ConnectionDialog />
       <SettingsDialog />
+      <ConfirmDialog />
       <Toasts />
     </div>
   );

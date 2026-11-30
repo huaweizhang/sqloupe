@@ -174,6 +174,15 @@ type Usage struct {
 	PromptTokens     int `json:"prompt_tokens"`
 	CompletionTokens int `json:"completion_tokens"`
 	TotalTokens      int `json:"total_tokens"`
+	// The part of the prompt served from the gateway's cache, which costs
+	// less: DeepSeek reports it as prompt_cache_hit_tokens, OpenAI in
+	// prompt_tokens_details.
+	PromptCacheHitTokens int                  `json:"prompt_cache_hit_tokens,omitempty"`
+	PromptTokensDetails  *PromptTokensDetails `json:"prompt_tokens_details,omitempty"`
+}
+
+type PromptTokensDetails struct {
+	CachedTokens int `json:"cached_tokens"`
 }
 
 // Reply is the assistant message a request produced.

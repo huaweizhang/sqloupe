@@ -73,6 +73,41 @@ export const zh = {
     pickerTitle: (noun: string) => `查询在哪个${noun}中执行；选定后，表名可以不写${noun}前缀`,
   },
 
+  transaction: {
+    tabHint: { active: "有未提交的事务", failed: "事务出错，需要回滚" },
+    badge: { active: "事务未提交", failed: "事务出错" },
+    badgeHint: {
+      active: "这个标签页的会话里有一个未提交的事务，它持有的锁会一直保留，直到提交或回滚",
+      failed: "事务里有语句出错，在回滚之前，这个会话会拒绝执行其他语句",
+    },
+    commit: "提交",
+    rollback: "回滚",
+    confirmTitle: "有未提交的事务",
+    confirmMessage: (tabs: string[], action: string) =>
+      `${tabs.map((t) => `“${t}”`).join("、")} 里有未提交的事务。${action}会断开它的连接，事务里的修改会被回滚。`,
+    confirmButton: "回滚并继续",
+    actionClose: "关闭标签页",
+    actionSave: "保存连接设置",
+  },
+
+  history: {
+    open: "执行历史",
+    title: "执行历史",
+    search: "搜索 SQL",
+    allConnections: "所有连接",
+    empty: "还没有执行记录",
+    noMatch: "没有匹配的记录",
+    loadMore: "加载更多",
+    insertHint: "插入到编辑器（插入后已选中，⌘↵ 即可运行）",
+    deleteEntry: "删除这条记录",
+    clearConnection: "清空这个连接的历史",
+    clearAll: "清空所有连接的历史",
+    confirmClearConnection: (name: string) => `确认清空 ${name} 的全部历史？`,
+    confirmClearAll: "确认清空所有连接的历史？",
+    cleared: "历史已清空",
+    rowsAtLeast: (n: string) => `至少 ${n} 行`,
+  },
+
   workspace: {
     nothingToRun: "没有可执行的语句",
     resizeChat: "调整编辑器与 AI 对话的宽度",
@@ -101,6 +136,14 @@ export const zh = {
     rows: (n: string) => `${n} 行`,
     truncatedTitle: "可在设置中调整行数上限",
     showing: (shown: string, total: string) => `显示前 ${shown} 行 · 共 ${total} 行`,
+    showingAtLeast: (shown: string, total: string) => `显示前 ${shown} 行 · 至少 ${total} 行`,
+    stoppedTitle: "超过行数上限后就停止了读取，没有统计总行数。可在设置中调整上限",
+    sortHint: "点击排序（升序、降序、取消），只对已加载的行排序",
+    filterPlaceholder: "筛选",
+    filterLoadedOnly: "结果被截断了，只在已加载的行里筛选",
+    filtered: (shown: string, loaded: string) => `筛选出 ${shown} / ${loaded} 行`,
+    askAI: "问 AI",
+    askAIHint: (rows: number) => `把这个结果的列、行数和前 ${rows} 行附到下一条消息里，问 AI`,
     copiedRows: (what: string) => `已复制 ${what}`,
     copiedAll: (n: number, truncated: boolean) =>
       `已复制 ${n} 个结果${truncated ? "，其中被截断的结果只含已加载的行" : ""}`,
@@ -114,6 +157,7 @@ export const zh = {
     allHint: "附带各自的 SQL",
     copyAllJson: "复制全部为 JSON",
     loadedOf: (loaded: string, total: string) => `前 ${loaded} 行（共 ${total} 行，其余未加载）`,
+    loadedOfAtLeast: (loaded: string, total: string) => `前 ${loaded} 行（至少 ${total} 行，其余未读取）`,
     affected: (n: string) => `影响 ${n} 行 · `,
     cancelledTitle: "查询已取消",
     cancelledBody: (done: number, duration: string) => `已完成 ${done} 个结果，耗时 ${duration}`,
@@ -147,6 +191,8 @@ export const zh = {
     updated: "连接已更新",
     saved: "连接已保存",
     deleteWithQueries: (n: number) => `连同 ${n} 个查询一起删除？`,
+    deleteWithTransactions: (n: number, open: number) =>
+      `连同 ${n} 个查询一起删除？其中 ${open} 个有未提交的事务，会被回滚`,
     confirmDelete: "确认删除？",
     deleted: "连接已删除",
     editTitle: "编辑连接",
@@ -174,7 +220,7 @@ export const zh = {
     title: "设置",
     saved: "设置已保存",
     rowLimit: "每个结果集最多保留的行数",
-    rowLimitHint: "超出部分仍会由数据库返回并计数，但不会显示",
+    rowLimitHint: "事务外的查询读到上限就停止；事务中的查询会读完并计数，但只显示上限内的行",
     timeout: "查询超时（秒）",
     timeoutHint: "0 表示不限制；超时后会在数据库端取消查询",
     theme: "主题",
@@ -219,6 +265,12 @@ export const zh = {
       `表结构没有加载成功${error ? `（${error}）` : ""}，AI 需要它才能写对 SQL。请在左侧刷新结构后再发送。`,
     tooManyRounds: (n: number) => `连续调用工具超过 ${n} 次，已停止。`,
     connectionLost: "与服务的连接中断了，回答不完整。",
+    attached: (result: string, columns: number, rows: number) => `已附上${result}：${columns} 列、前 ${rows} 行`,
+    attachedHint: "随下一条消息发给 AI：语句、列、行数和开头几行（过长的值会截断），会保存在这段对话里",
+    removeAttachment: "不附上这个结果",
+    usage: (prompt: string, cached: string, completion: string, requests: number) =>
+      `输入 ${prompt}${cached ? `（缓存命中 ${cached}）` : ""} · 输出 ${completion} tokens · ${requests} 次请求`,
+    usageHint: "这一轮回答用掉的 token，由模型网关报告",
   },
 
   knowledge: {
@@ -242,6 +294,7 @@ export const zh = {
       delete_knowledge: "删除知识库条目",
       read_knowledge: "读取知识库",
       describe_tables: "查看表结构",
+      explain_sql: "查看执行计划",
     } as Record<string, string>,
     running: (label: string) => `正在${label}…`,
     failed: (label: string) => `${label}失败`,
@@ -271,6 +324,8 @@ export const zh = {
     knowledgeGoneTables: (label: string) => `${label}：有不存在的表`,
     notFound: (label: string) => `${label}：没找到`,
     knowledgeFailed: "知识库保存失败",
+    explained: "查看了执行计划",
+    explainFailed: (error: string) => `执行计划：${error}`,
   },
 
   time: {

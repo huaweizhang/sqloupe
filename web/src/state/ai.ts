@@ -1,7 +1,7 @@
 import { createSignal } from "solid-js";
 import { createStore, produce } from "solid-js/store";
 import { api, ApiError, type ChatRequest } from "../api/client";
-import type { AIConfig, AIMessage, Catalog, ChatEvent, Knowledge, ToolCall } from "../api/types";
+import type { AIConfig, AIMessage, Catalog, ChatEvent, Knowledge, ToolCall, Usage } from "../api/types";
 import { lang, t } from "../i18n";
 import { asksAcrossDatabases, databaseContext, scopeCatalog, userContent, type LastError } from "../lib/ai-context";
 import {
@@ -12,13 +12,17 @@ import {
   runKnowledgeTool,
   staleNotice,
 } from "../lib/ai-knowledge";
-import { ERROR_PREFIX, NAMES_MISSING, runTool, toolLabel, type ToolOutcome } from "../lib/ai-tools";
+import { ERROR_PREFIX, explainSql, NAMES_MISSING, runTool, toolLabel, type ToolOutcome } from "../lib/ai-tools";
 import { readSse } from "../lib/sse";
+import { addUsage, type TurnUsage } from "../lib/usage";
 import { applyEditorChange, editorSnapshot } from "../components/editor/SqlEditor";
 import { connectionById, onRunFinished, runOf, state } from "./app";
 import { catalogOf, loadCatalog } from "./catalog";
 import { deleteKnowledge, knowledgeOf, loadKnowledge, saveKnowledge } from "./knowledge";
 import { errorMessage } from "./toast";
+import { toggleChat } from "./ui";
+
+export type { TurnUsage };
 
 export type ToolPart = {
   kind: "tool";
@@ -38,6 +42,16 @@ export interface ChatTurn {
   streaming?: boolean;
   error?: string;
   stopped?: boolean;
+  /** Tokens of the reply's requests, while the page is open; absent if the gateway did not say. */
+  usage?: TurnUsage;
+}
+
+/** A result the user attached to the next message. */
+export interface Attachment {
+  /** What the model gets. */
+  content: string;
+  /** What the chip says. */
+  label: string;
 }
 
 interface Chat {
@@ -51,6 +65,8 @@ interface Chat {
   wrote?: boolean;
   /** A successful run of the AI's SQL, waiting for the user to say whether it was right. */
   confirm?: Confirmation;
+  /** Goes with the next message only, then is dropped. */
+  attachment?: Attachment;
 }
 
 export interface Confirmation {
@@ -159,9 +175,10 @@ export async function sendMessage(tabId: number, text: string, confirmed?: Confi
   if (chats[tabId].busy) return;
 
   // A confirmation is sent for the user, who may be typing something else.
+  const attachment = confirmed ? undefined : chats[tabId].attachment;
   const content = confirmed
     ? confirmedContent(confirmed.sql, confirmed.database)
-    : userContent(text, editorSnapshot(tabId), lastErrorOf(tabId));
+    : userContent(text, editorSnapshot(tabId), lastErrorOf(tabId), attachment?.content);
 
   const controller = new AbortController();
   controllers.set(tabId, controller);
@@ -170,7 +187,10 @@ export async function sendMessage(tabId: number, text: string, confirmed?: Confi
     produce((chat) => {
       chat.busy = true;
       chat.error = undefined;
-      if (!confirmed) chat.draft = "";
+      if (!confirmed) {
+        chat.draft = "";
+        chat.attachment = undefined;
+      }
       chat.confirm = undefined;
       if (confirmed) chat.wrote = false;
       chat.turns.push({ role: "user", text }, { role: "assistant", parts: [], streaming: true });
@@ -189,7 +209,10 @@ export async function sendMessage(tabId: number, text: string, confirmed?: Confi
         if (confirmed) {
           chat.confirm = confirmed;
           chat.wrote = true;
-        } else chat.draft = text;
+        } else {
+          chat.draft = text;
+          chat.attachment = attachment;
+        }
         chat.error = error;
       }),
     );
@@ -222,6 +245,7 @@ export async function sendMessage(tabId: number, text: string, confirmed?: Confi
     for (; ; round++) {
       const res = await api.ai.chat(tabId, body, controller.signal);
       const reply = await playReply(res, round, edit);
+      if (reply.usage) edit((turn) => (turn.usage = addUsage(turn.usage, reply.usage!)));
       if (reply.error) {
         // On the first request, text may have streamed before the error; the
         // server kept none of it.
@@ -265,13 +289,11 @@ export async function sendMessage(tabId: number, text: string, confirmed?: Confi
 
 type Edit = (fn: (turn: ChatTurn) => void) => void;
 
+type ReplyOutcome = { toolCalls?: ToolCall[]; error?: string; usage?: Usage };
+
 /** Shows a reply as it streams in; returns its tool calls, or the error it ended with. */
-async function playReply(
-  res: Response,
-  round: number,
-  edit: Edit,
-): Promise<{ toolCalls?: ToolCall[]; error?: string }> {
-  let outcome: { toolCalls?: ToolCall[]; error?: string } | undefined;
+async function playReply(res: Response, round: number, edit: Edit): Promise<ReplyOutcome> {
+  let outcome: ReplyOutcome | undefined;
   await readSse(res.body!, (data) => {
     let ev: ChatEvent;
     try {
@@ -297,7 +319,7 @@ async function playReply(
         });
       }
     } else if (ev.type === "done") {
-      outcome = { toolCalls: ev.toolCalls };
+      outcome = { toolCalls: ev.toolCalls, usage: ev.usage };
     } else if (ev.type === "error") {
       outcome = { error: ev.message };
     }
@@ -324,6 +346,8 @@ async function runToolCall(
       save: (input) => saveKnowledge(connectionId, input),
       remove: (id) => deleteKnowledge(connectionId, id),
     });
+  } else if (name === "explain_sql" && tab) {
+    outcome = await explainSql(call.function.arguments, (sql) => api.tabs.explain(tab.id, sql, tab.database));
   } else {
     outcome = runTool(name, call.function.arguments, {
       driver: connectionById(tab?.connectionId)?.driver ?? "postgres",
@@ -381,6 +405,9 @@ function parseArgs(raw: string): Record<string, unknown> {
 // is right; a yes has the AI file what it learned.
 onRunFinished((tabId, run) => {
   const chat = chats[tabId];
+  // COMMIT or ROLLBACK from the toolbar is not a run of the AI's SQL: it
+  // neither asks nor replaces a question already waiting.
+  if (run.detached) return;
   // Asked even while the AI is still answering; the card shows once it is done.
   if (!chat?.wrote || !aiConfig()?.hasKey) return;
   if (run.status !== "ok") {
@@ -401,6 +428,17 @@ export function confirmResult(tabId: number) {
 /** The user says the result was wrong, or does not want to say. */
 export function dismissConfirm(tabId: number) {
   if (chats[tabId]) setChats(tabId, "confirm", undefined);
+}
+
+/** Attaches a result to the tab's next message and opens the chat to write it. */
+export function attachResult(tabId: number, attachment: Attachment) {
+  ensure(tabId);
+  setChats(tabId, "attachment", attachment);
+  toggleChat(true);
+}
+
+export function removeAttachment(tabId: number) {
+  if (chats[tabId]) setChats(tabId, "attachment", undefined);
 }
 
 export function stopChat(tabId: number) {

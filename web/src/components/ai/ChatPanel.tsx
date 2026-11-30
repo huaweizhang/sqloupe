@@ -6,7 +6,9 @@ import LoaderCircle from "lucide-solid/icons/loader-circle";
 import PanelRightClose from "lucide-solid/icons/panel-right-close";
 import Sparkles from "lucide-solid/icons/sparkles";
 import Square from "lucide-solid/icons/square";
+import Table from "lucide-solid/icons/table";
 import Trash from "lucide-solid/icons/trash";
+import X from "lucide-solid/icons/x";
 import TriangleAlert from "lucide-solid/icons/triangle-exclamation-point";
 import { createEffect, createSignal, For, Match, on, onMount, Show, Switch } from "solid-js";
 import type { Tab } from "../../api/types";
@@ -19,12 +21,15 @@ import {
   dismissConfirm,
   loadAIConfig,
   loadChat,
+  removeAttachment,
   sendMessage,
   setDraft,
   stopChat,
   type ChatPart,
   type ChatTurn,
+  type TurnUsage,
 } from "../../state/ai";
+import { formatTokens } from "../../lib/format";
 import { connectionById } from "../../state/app";
 import { knowledgeOf, loadKnowledge } from "../../state/knowledge";
 import { reportError } from "../../state/toast";
@@ -184,6 +189,23 @@ export function ChatPanel(props: { tab: Tab }) {
         {(conn) => <KnowledgeDialog open={kbOpen()} connection={conn()} onClose={() => setKbOpen(false)} />}
       </Show>
 
+      <Show when={chat().attachment}>
+        {(attachment) => (
+          <div class={styles.attachment} title={t().chat.attachedHint}>
+            <Table />
+            <span>{attachment().label}</span>
+            <button
+              type="button"
+              aria-label={t().chat.removeAttachment}
+              title={t().chat.removeAttachment}
+              onClick={() => removeAttachment(props.tab.id)}
+            >
+              <X />
+            </button>
+          </div>
+        )}
+      </Show>
+
       <form
         class={styles.composer}
         onSubmit={(e) => {
@@ -243,8 +265,24 @@ function Turn(props: { turn: ChatTurn }) {
         <Show when={props.turn.error}>
           <p class={styles.error}>{props.turn.error}</p>
         </Show>
+        <Show when={!props.turn.streaming && props.turn.usage}>{(usage) => <UsageLine usage={usage()} />}</Show>
       </div>
     </Show>
+  );
+}
+
+/** What a reply cost, in tokens. */
+function UsageLine(props: { usage: TurnUsage }) {
+  const u = () => props.usage;
+  return (
+    <span class={styles.usage} title={t().chat.usageHint}>
+      {t().chat.usage(
+        formatTokens(u().prompt),
+        u().cached > 0 ? formatTokens(u().cached) : "",
+        formatTokens(u().completion),
+        u().requests,
+      )}
+    </span>
   );
 }
 

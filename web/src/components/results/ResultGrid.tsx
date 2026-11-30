@@ -1,6 +1,9 @@
 import { createVirtualizer } from "@tanstack/solid-virtual";
-import { createEffect, createMemo, createSignal, For, on } from "solid-js";
+import ArrowDown from "lucide-solid/icons/arrow-down";
+import ArrowUp from "lucide-solid/icons/arrow-up";
+import { createEffect, createMemo, createSignal, For, on, Show } from "solid-js";
 import type { Cell, Column } from "../../api/types";
+import type { Sort } from "../../lib/result-view";
 import { toast } from "../../state/toast";
 import { ValueViewer } from "./ValueViewer";
 import { t } from "../../i18n";
@@ -19,12 +22,21 @@ interface Position {
   col: number;
 }
 
+interface ResultGridProps {
+  columns: Column[];
+  /** The rows to show, already sorted and filtered. */
+  rows: Cell[][];
+  sort?: Sort;
+  /** A click on a column's header. */
+  onSort?: (column: number) => void;
+}
+
 /**
  * A virtualized, read-only grid. Only the visible rows are in the DOM, so a
  * result of any size scrolls smoothly; column widths are measured from the
  * header and a sample of rows.
  */
-export function ResultGrid(props: { columns: Column[]; rows: Cell[][] }) {
+export function ResultGrid(props: ResultGridProps) {
   let scroller!: HTMLDivElement;
   const [selected, setSelected] = createSignal<Position>();
   const [viewing, setViewing] = createSignal<Position>();
@@ -110,11 +122,28 @@ export function ResultGrid(props: { columns: Column[]; rows: Cell[][] }) {
           <div class={styles.header} style={{ "grid-template-columns": template(), height: `${HEADER_HEIGHT}px` }}>
             <div class={`${styles.gutter} ${styles.headerGutter}`} />
             <For each={props.columns}>
-              {(column) => (
-                <div class={styles.headerCell} classList={{ [styles.numeric]: column.kind === "number" }}>
+              {(column, i) => (
+                <button
+                  type="button"
+                  class={styles.headerCell}
+                  classList={{
+                    [styles.numeric]: column.kind === "number",
+                    [styles.sorted]: props.sort?.column === i(),
+                  }}
+                  title={t().results.sortHint}
+                  aria-sort={
+                    props.sort?.column === i() ? (props.sort.dir === "asc" ? "ascending" : "descending") : undefined
+                  }
+                  onClick={() => props.onSort?.(i())}
+                >
                   <span class={styles.columnName}>{column.name}</span>
                   <span class={styles.columnType}>{column.type}</span>
-                </div>
+                  <Show when={props.sort?.column === i() && props.sort} keyed>
+                    {(sort) =>
+                      sort.dir === "asc" ? <ArrowUp class={styles.sortIcon} /> : <ArrowDown class={styles.sortIcon} />
+                    }
+                  </Show>
+                </button>
               )}
             </For>
           </div>
@@ -180,7 +209,8 @@ function measureColumns(columns: Column[], rows: Cell[][]): number[] {
     ctx.font = ui;
     let width = ctx.measureText(column.name).width;
     ctx.font = small;
-    width += ctx.measureText(column.type).width + 8;
+    // + the type, and room for the sort arrow.
+    width += ctx.measureText(column.type).width + 8 + 16;
 
     ctx.font = mono;
     for (const row of sample) {

@@ -71,6 +71,8 @@ export interface Result {
   rows?: Cell[][];
   rowCount: number;
   truncated: boolean;
+  /** Reading stopped early, once rows beyond the limit arrived: rowCount is a lower bound. */
+  rowCountAtLeast?: boolean;
   command: string;
   affectedRows: number;
   durationMs: number;
@@ -87,6 +89,9 @@ export interface DbError {
 
 export type BatchStatus = "ok" | "error" | "cancelled" | "timeout";
 
+/** An open transaction in a tab's session; "failed" (PostgreSQL) refuses all but ROLLBACK. */
+export type TxState = "active" | "failed";
+
 export interface Batch {
   status: BatchStatus;
   results: Result[];
@@ -94,6 +99,23 @@ export interface Batch {
   /** Index of the failing statement; -1 when connecting failed. */
   errorStatement: number;
   durationMs: number;
+  /** The session's transaction once the batch is over; absent = none. */
+  transaction?: TxState;
+}
+
+/** A recorded run: internal/store/history.go */
+export interface HistoryEntry {
+  id: number;
+  connectionId: number | null;
+  connectionName: string;
+  sql: string;
+  status: BatchStatus;
+  error: string;
+  rowCount: number;
+  /** Reading stopped at the row limit: rowCount is a lower bound. */
+  rowCountAtLeast?: boolean;
+  durationMs: number;
+  startedAt: string;
 }
 
 export interface TableColumn {
@@ -193,8 +215,19 @@ export interface AIMessage {
 /** A server-sent event of a chat reply: internal/server/ai.go chatEvent. */
 export type ChatEvent =
   | { type: "delta"; text?: string; reasoning?: string; tool?: { index: number; name?: string; arguments?: string } }
-  | { type: "done"; toolCalls?: ToolCall[]; finishReason?: string }
+  | { type: "done"; toolCalls?: ToolCall[]; finishReason?: string; usage?: Usage }
   | { type: "error"; message: string };
+
+/** Tokens of one model request, as the gateway reports them (internal/ai/client.go). */
+export interface Usage {
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens?: number;
+  /** DeepSeek: the part of the prompt served from its cache. */
+  prompt_cache_hit_tokens?: number;
+  /** OpenAI: the same, in another place. */
+  prompt_tokens_details?: { cached_tokens?: number };
+}
 
 /** An entry of a connection's knowledge base, written by the AI. */
 export interface Knowledge {

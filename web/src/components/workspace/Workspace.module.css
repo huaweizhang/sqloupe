@@ -78,6 +78,41 @@
   height: 11px;
 }
 
+/* An open transaction in the tab's session, with the way out of it. */
+.tx {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 4px 0 8px;
+  border-radius: 11px;
+  background: var(--warning-soft);
+  color: var(--warning);
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+.txFailed {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.tx button {
+  height: 16px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--bg-panel);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.tx button:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+.tx button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 /* Pushes the run buttons and the AI toggle to the right. */
 .spacer {
   margin-left: auto;

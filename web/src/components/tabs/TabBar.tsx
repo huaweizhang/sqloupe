@@ -36,6 +36,7 @@ function TabItem(props: { tab: Tab }) {
   const active = () => activeTab()?.id === props.tab.id;
   const color = () => connectionById(props.tab.connectionId)?.color || "var(--text-faint)";
   const running = () => runOf(props.tab.id)?.status === "running";
+  const tx = () => state.transactions[props.tab.id];
   const close = (e: MouseEvent) => {
     e.stopPropagation();
     closeTab(props.tab.id).catch(reportError);
@@ -48,7 +49,11 @@ function TabItem(props: { tab: Tab }) {
       tabIndex={0}
       class={styles.tab}
       classList={{ [styles.active]: active() }}
-      title={editing() ? undefined : t().tabs.renameHint(props.tab.title)}
+      title={
+        editing()
+          ? undefined
+          : t().tabs.renameHint(props.tab.title) + (tx() ? "\n" + t().transaction.tabHint[tx()!] : "")
+      }
       onClick={() => activateTab(props.tab.id)}
       onAuxClick={(e) => e.button === 1 && close(e)}
       onDblClick={() => setEditing(true)}
@@ -59,6 +64,15 @@ function TabItem(props: { tab: Tab }) {
       onKeyDown={(e) => e.key === "F2" && setEditing(true)}
     >
       <span class={styles.dot} classList={{ [styles.pulse]: running() }} style={{ background: color() }} />
+      <Show when={tx()}>
+        {(state) => (
+          <span
+            class={styles.tx}
+            classList={{ [styles.txFailed]: state() === "failed" }}
+            aria-label={t().transaction.tabHint[state()]}
+          />
+        )}
+      </Show>
       <Show when={editing()} fallback={<span class={styles.title}>{props.tab.title}</span>}>
         <TitleInput
           value={props.tab.title}

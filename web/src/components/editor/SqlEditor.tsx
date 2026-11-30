@@ -302,7 +302,7 @@ const hasFiles = (event: DragEvent) => !!event.dataTransfer?.types.includes("Fil
 function errorDiagnostics(run: Run, docLength: number): Diagnostic[] {
   const error = run.batch?.error;
   const statement = run.statements[run.batch?.errorStatement ?? -1];
-  if (run.status !== "error" || !error || !statement) return [];
+  if (run.status !== "error" || !error || !statement || run.detached) return [];
 
   let from = statement.from;
   let to = statement.to;
