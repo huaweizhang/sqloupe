@@ -44,6 +44,7 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("GET /api/connections/{id}/knowledge", s.listKnowledge)
 	mux.HandleFunc("POST /api/connections/{id}/knowledge", s.saveKnowledge)
 	mux.HandleFunc("DELETE /api/connections/{id}/knowledge/{entry}", s.deleteKnowledge)
+	mux.HandleFunc("PUT /api/connections/{id}/knowledge-base", s.shareKnowledge)
 
 	mux.HandleFunc("GET /api/tabs", s.listTabs)
 	mux.HandleFunc("POST /api/tabs", s.createTab)

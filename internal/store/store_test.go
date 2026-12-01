@@ -5,8 +5,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -366,4 +368,189 @@ func TestPathWithSpacesAndSpecialCharacters(t *testing.T) {
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("database not created at the expected path: %v", err)
 	}
+}
+
+// knowledgeTopics lists what a connection's knowledge base holds, as "id:topic".
+func knowledgeTopics(t *testing.T, s *Store, conn int64) string {
+	t.Helper()
+	list, err := s.ListKnowledge(ctx, conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, k := range list {
+		out = append(out, fmt.Sprintf("%d:%s", k.ID, k.Topic))
+	}
+	return strings.Join(out, ",")
+}
+
+func addKnowledge(t *testing.T, s *Store, conn int64, topic string) Knowledge {
+	t.Helper()
+	k, err := s.SaveKnowledge(ctx, conn, KnowledgeInput{Topic: topic, Content: "c"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+func TestSharedKnowledgeBase(t *testing.T) {
+	s, _ := openTestStore(t)
+	a, _ := s.CreateConnection(ctx, pgInput(nil))
+	b, _ := s.CreateConnection(ctx, pgInput(nil))
+	if a.KnowledgeBase == 0 || a.KnowledgeBase == b.KnowledgeBase {
+		t.Fatalf("new connections have bases %d and %d", a.KnowledgeBase, b.KnowledgeBase)
+	}
+	fromA := addKnowledge(t, s, a.ID, "from a")
+	fromB := addKnowledge(t, s, b.ID, "from b")
+
+	// Sharing merges the two bases; entries keep their ids.
+	joined, err := s.ShareKnowledge(ctx, b.ID, a.ID)
+	if err != nil || joined.KnowledgeBase != a.KnowledgeBase {
+		t.Fatalf("ShareKnowledge = %+v, %v", joined, err)
+	}
+	want := fmt.Sprintf("%d:from a,%d:from b", fromA.ID, fromB.ID)
+	for _, id := range []int64{a.ID, b.ID} {
+		if got := knowledgeTopics(t, s, id); got != want {
+			t.Fatalf("connection %d sees %q, want %q", id, got, want)
+		}
+	}
+
+	// Either member changes and deletes any entry, wherever it came from.
+	if _, err := s.SaveKnowledge(ctx, b.ID, KnowledgeInput{ID: &fromA.ID, Topic: "a, edited by b", Content: "c"}); err != nil {
+		t.Fatalf("b editing a's entry: %v", err)
+	}
+	if err := s.DeleteKnowledge(ctx, a.ID, fromB.ID); err != nil {
+		t.Fatalf("a deleting b's entry: %v", err)
+	}
+	added := addKnowledge(t, s, b.ID, "added by b")
+	want = fmt.Sprintf("%d:a, edited by b,%d:added by b", fromA.ID, added.ID)
+	for _, id := range []int64{a.ID, b.ID} {
+		if got := knowledgeTopics(t, s, id); got != want {
+			t.Fatalf("connection %d sees %q, want %q", id, got, want)
+		}
+	}
+
+	// A third joins the same base through either member; a member of a
+	// shared base has to leave before joining another.
+	c, _ := s.CreateConnection(ctx, pgInput(nil))
+	d, _ := s.CreateConnection(ctx, pgInput(nil))
+	if _, err := s.ShareKnowledge(ctx, c.ID, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := knowledgeTopics(t, s, c.ID); got != want {
+		t.Fatalf("c sees %q", got)
+	}
+	for name, err := range map[string]error{
+		"itself":           second(s.ShareKnowledge(ctx, d.ID, d.ID)),
+		"its own base":     second(s.ShareKnowledge(ctx, a.ID, b.ID)),
+		"a missing one":    second(s.ShareKnowledge(ctx, d.ID, 999)),
+		"while in a group": second(s.ShareKnowledge(ctx, a.ID, d.ID)),
+	} {
+		if !isValidation(err) {
+			t.Errorf("sharing with %s: err = %v", name, err)
+		}
+	}
+	mysql := pgInput(nil)
+	mysql.Driver = "mysql"
+	my, _ := s.CreateConnection(ctx, mysql)
+	if _, err := s.ShareKnowledge(ctx, my.ID, a.ID); !isValidation(err) {
+		t.Errorf("sharing across database types: err = %v", err)
+	}
+
+	// Leaving takes a copy along; the others keep theirs, and from then on
+	// the two change apart.
+	left, err := s.LeaveKnowledge(ctx, a.ID)
+	if err != nil || left.KnowledgeBase == joined.KnowledgeBase {
+		t.Fatalf("LeaveKnowledge = %+v, %v", left, err)
+	}
+	if got := knowledgeTopics(t, s, b.ID); got != want {
+		t.Fatalf("b after a left sees %q", got)
+	}
+	copies, _ := s.ListKnowledge(ctx, a.ID)
+	if len(copies) != 2 || copies[0].Topic != "a, edited by b" || copies[1].Topic != "added by b" || copies[0].ID == fromA.ID {
+		t.Fatalf("a's copy = %+v", copies)
+	}
+	addKnowledge(t, s, a.ID, "only a")
+	if got := knowledgeTopics(t, s, b.ID); got != want {
+		t.Fatalf("b sees a's later entry: %q", got)
+	}
+	// Leaving alone changes nothing.
+	if again, err := s.LeaveKnowledge(ctx, a.ID); err != nil || again.KnowledgeBase != left.KnowledgeBase {
+		t.Fatalf("leaving alone = %+v, %v", again, err)
+	}
+
+	// Coming back does not double what both still have word for word: the
+	// copy a took along merges away, and only its later entry is added.
+	if _, err := s.ShareKnowledge(ctx, a.ID, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	back, _ := s.ListKnowledge(ctx, b.ID)
+	if len(back) != 3 || back[0].ID != fromA.ID || back[1].ID != added.ID || back[2].Topic != "only a" {
+		t.Fatalf("after a came back: %+v", back)
+	}
+}
+
+// Whoever asks, the outcome is the same: there is no first among members.
+func TestSharingKnowledgeIsSymmetric(t *testing.T) {
+	outcome := func(fromFirst bool) string {
+		s, _ := openTestStore(t)
+		a, _ := s.CreateConnection(ctx, pgInput(nil))
+		b, _ := s.CreateConnection(ctx, pgInput(nil))
+		addKnowledge(t, s, a.ID, "from a")
+		addKnowledge(t, s, b.ID, "from b")
+		var err error
+		if fromFirst {
+			_, err = s.ShareKnowledge(ctx, a.ID, b.ID)
+		} else {
+			_, err = s.ShareKnowledge(ctx, b.ID, a.ID)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		seenByA, seenByB := knowledgeTopics(t, s, a.ID), knowledgeTopics(t, s, b.ID)
+		if seenByA != seenByB {
+			t.Fatalf("a sees %q, b sees %q", seenByA, seenByB)
+		}
+		return seenByA
+	}
+	if x, y := outcome(true), outcome(false); x != y {
+		t.Fatalf("a joining b gives %q, b joining a gives %q", x, y)
+	}
+}
+
+func TestKnowledgeBaseGoesWithItsLastConnection(t *testing.T) {
+	s, _ := openTestStore(t)
+	a, _ := s.CreateConnection(ctx, pgInput(nil))
+	b, _ := s.CreateConnection(ctx, pgInput(nil))
+	addKnowledge(t, s, a.ID, "from a")
+	if _, err := s.ShareKnowledge(ctx, b.ID, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	count := func(table string) (n int) {
+		t.Helper()
+		if err := s.db.QueryRowContext(ctx, "SELECT count(*) FROM "+table).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	// Either member can go; the base stays for the other.
+	if err := s.DeleteConnection(ctx, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := knowledgeTopics(t, s, b.ID); !strings.HasSuffix(got, ":from a") {
+		t.Fatalf("b after a was deleted sees %q", got)
+	}
+	if err := s.DeleteConnection(ctx, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	if bases, entries := count("knowledge_bases"), count("ai_knowledge"); bases != 0 || entries != 0 {
+		t.Fatalf("%d bases and %d entries left without a connection", bases, entries)
+	}
+}
+
+func second[T any](_ T, err error) error { return err }
+
+func isValidation(err error) bool {
+	var v *ValidationError
+	return errors.As(err, &v)
 }

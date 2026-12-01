@@ -281,6 +281,18 @@ export const zh = {
     updated: (when: string) => `${when}更新`,
     deleteEntry: "删除这一条",
     confirmDelete: (topic: string) => `删除“${topic}”？`,
+    shareLabel: "和其他连接共用一个知识库",
+    shareNone: "不共用",
+    confirmShare: (here: string, others: string[]) =>
+      `让「${here}」和${others.map((n) => `「${n}」`).join("、")}共用一个知识库？\n两边现有的条目会合并成一份，之后在任何一个连接上的新增、修改、删除，对所有共用的连接都生效。`,
+    nowShared: "已共用一个知识库",
+    sharedBy: (names: string[]) => `${names.map((n) => `「${n}」`).join("、")}共用这个知识库`,
+    leave: (name: string) => `让「${name}」退出`,
+    confirmLeave: (name: string, entries: number) =>
+      `让「${name}」退出共用？\n它会带走现在这 ${entries} 条的一份副本，之后和其他连接各自维护、互不影响。`,
+    left: "已退出共用",
+    databaseMismatch: (here: string, other: string) =>
+      `注意：两个连接的默认库不同（${here} / ${other}）。条目里的表名带库名前缀，库名不一样时对不上。`,
   },
 
   /** Notes shown in the chat for the AI's tool calls. */

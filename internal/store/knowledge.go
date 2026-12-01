@@ -9,8 +9,10 @@ import (
 	"unicode/utf8"
 )
 
-// Knowledge is one entry of a connection's knowledge base: a topic and what
-// is known about it, written by the AI.
+// Knowledge is one entry of a knowledge base: a topic and what is known
+// about it, written by the AI. Entries belong to the base, which one
+// connection uses or several share; the functions here take a connection
+// and work on the base it uses, whichever of its members that is.
 type Knowledge struct {
 	ID        int64     `json:"id"`
 	Topic     string    `json:"topic"`
@@ -51,8 +53,9 @@ func (in *KnowledgeInput) Validate() error {
 
 func (s *Store) ListKnowledge(ctx context.Context, connectionID int64) ([]Knowledge, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, topic, content, created_at, updated_at
-		FROM ai_knowledge WHERE connection_id = ? ORDER BY id`, connectionID)
+		SELECT k.id, k.topic, k.content, k.created_at, k.updated_at
+		FROM ai_knowledge k JOIN connections c ON c.knowledge_base_id = k.base_id
+		WHERE c.id = ? ORDER BY k.id`, connectionID)
 	if err != nil {
 		return nil, err
 	}
@@ -80,11 +83,15 @@ func (s *Store) SaveKnowledge(ctx context.Context, connectionID int64, in Knowle
 	}
 	var id int64
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		base, err := knowledgeBaseOf(ctx, tx, connectionID)
+		if err != nil {
+			return err
+		}
 		ts := now()
 		if in.ID != nil {
 			res, err := tx.ExecContext(ctx, `
 				UPDATE ai_knowledge SET topic = ?, content = ?, updated_at = ?
-				WHERE id = ? AND connection_id = ?`, in.Topic, in.Content, ts, *in.ID, connectionID)
+				WHERE id = ? AND base_id = ?`, in.Topic, in.Content, ts, *in.ID, base)
 			if err != nil {
 				return err
 			}
@@ -95,20 +102,17 @@ func (s *Store) SaveKnowledge(ctx context.Context, connectionID int64, in Knowle
 			return nil
 		}
 		var count int
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM ai_knowledge WHERE connection_id = ?`,
-			connectionID).Scan(&count); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM ai_knowledge WHERE base_id = ?`,
+			base).Scan(&count); err != nil {
 			return err
 		}
 		if count >= maxKnowledge {
 			return ErrKnowledgeFull
 		}
 		res, err := tx.ExecContext(ctx, `
-			INSERT INTO ai_knowledge (connection_id, topic, content, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?)`, connectionID, in.Topic, in.Content, ts, ts)
+			INSERT INTO ai_knowledge (base_id, topic, content, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?)`, base, in.Topic, in.Content, ts, ts)
 		if err != nil {
-			if strings.Contains(err.Error(), "FOREIGN KEY") {
-				return ErrNotFound
-			}
 			return err
 		}
 		id, err = res.LastInsertId()
@@ -129,12 +133,140 @@ func (s *Store) SaveKnowledge(ctx context.Context, connectionID int64, in Knowle
 }
 
 func (s *Store) DeleteKnowledge(ctx context.Context, connectionID, id int64) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM ai_knowledge WHERE id = ? AND connection_id = ?`, id, connectionID)
+	return checkAffected(s.db.ExecContext(ctx, `
+		DELETE FROM ai_knowledge
+		WHERE id = ? AND base_id = (SELECT knowledge_base_id FROM connections WHERE id = ?)`, id, connectionID))
+}
+
+// knowledgeBaseOf is the knowledge base a connection uses.
+func knowledgeBaseOf(ctx context.Context, tx *sql.Tx, connectionID int64) (int64, error) {
+	var base int64
+	err := tx.QueryRowContext(ctx, `SELECT knowledge_base_id FROM connections WHERE id = ?`, connectionID).Scan(&base)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	return base, err
+}
+
+func newKnowledgeBase(ctx context.Context, tx *sql.Tx) (int64, error) {
+	res, err := tx.ExecContext(ctx, `INSERT INTO knowledge_bases DEFAULT VALUES`)
 	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+// dropUnusedKnowledgeBases deletes the bases no connection uses any more,
+// and with them their entries.
+func dropUnusedKnowledgeBases(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `
+		DELETE FROM knowledge_bases
+		WHERE id NOT IN (SELECT knowledge_base_id FROM connections WHERE knowledge_base_id IS NOT NULL)`)
+	return err
+}
+
+// ShareKnowledge makes connection id use the knowledge base that connection
+// with uses, together with every connection already using it. The entries
+// id had go along (but for those the other base has word for word): the
+// two bases become one, and from then on no member is any different from
+// another. A connection that already shares a base
+// leaves it first (LeaveKnowledge).
+func (s *Store) ShareKnowledge(ctx context.Context, id, with int64) (Connection, error) {
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		mine, err := knowledgeMember(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		theirs, err := knowledgeMember(ctx, tx, with)
+		switch {
+		case errors.Is(err, ErrNotFound):
+			return &ValidationError{Msg: "the connection to share with does not exist", Zh: "要共用的连接不存在"}
+		case err != nil:
+			return err
+		case id == with || mine.base == theirs.base:
+			return &ValidationError{Msg: "these connections already use the same knowledge base", Zh: "这两个连接已经在用同一个知识库"}
+		case mine.driver != theirs.driver:
+			return &ValidationError{Msg: "only connections of the same database type can share a knowledge base", Zh: "只有数据库类型相同的连接才能共用知识库"}
+		case mine.members > 1:
+			return &ValidationError{Msg: "this connection already shares a knowledge base: leave it first", Zh: "这个连接已经在共用一个知识库，请先退出"}
+		}
+		// Entries both have word for word, such as the copy a connection took
+		// along when it left, are not doubled.
+		res, err := tx.ExecContext(ctx, `
+			DELETE FROM ai_knowledge WHERE base_id = ?1 AND EXISTS (
+				SELECT 1 FROM ai_knowledge t
+				WHERE t.base_id = ?2 AND t.topic = ai_knowledge.topic AND t.content = ai_knowledge.content)`,
+			mine.base, theirs.base)
+		if err != nil {
+			return err
+		}
+		same, _ := res.RowsAffected()
+		if mine.entries-int(same)+theirs.entries > maxKnowledge {
+			return &ValidationError{
+				Msg: "together the two knowledge bases have more than 500 entries: delete some first",
+				Zh:  "两个知识库合起来超过 500 条，请先删掉一些",
+			}
+		}
+		for _, q := range []string{
+			`UPDATE ai_knowledge SET base_id = ?1 WHERE base_id = ?2`,
+			`UPDATE connections SET knowledge_base_id = ?1 WHERE knowledge_base_id = ?2`,
+		} {
+			if _, err := tx.ExecContext(ctx, q, theirs.base, mine.base); err != nil {
+				return err
+			}
+		}
+		return dropUnusedKnowledgeBases(ctx, tx)
+	})
+	if err != nil {
+		return Connection{}, err
+	}
+	return s.GetConnection(ctx, id)
+}
+
+// LeaveKnowledge gives a connection a knowledge base of its own again,
+// starting as a copy of the shared one, which the others keep using.
+// Nothing changes for a connection that shares with nobody.
+func (s *Store) LeaveKnowledge(ctx context.Context, id int64) (Connection, error) {
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		mine, err := knowledgeMember(ctx, tx, id)
+		if err != nil || mine.members <= 1 {
+			return err
+		}
+		base, err := newKnowledgeBase(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO ai_knowledge (base_id, topic, content, created_at, updated_at)
+			SELECT ?, topic, content, created_at, updated_at FROM ai_knowledge WHERE base_id = ? ORDER BY id`,
+			base, mine.base); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE connections SET knowledge_base_id = ? WHERE id = ?`, base, id)
 		return err
+	})
+	if err != nil {
+		return Connection{}, err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
+	return s.GetConnection(ctx, id)
+}
+
+type knowledgeMembership struct {
+	driver  string
+	base    int64
+	members int // connections using the base, this one included
+	entries int
+}
+
+func knowledgeMember(ctx context.Context, tx *sql.Tx, connectionID int64) (knowledgeMembership, error) {
+	var m knowledgeMembership
+	err := tx.QueryRowContext(ctx, `
+		SELECT c.driver, c.knowledge_base_id,
+		       (SELECT count(*) FROM connections WHERE knowledge_base_id = c.knowledge_base_id),
+		       (SELECT count(*) FROM ai_knowledge WHERE base_id = c.knowledge_base_id)
+		FROM connections c WHERE c.id = ?`, connectionID).Scan(&m.driver, &m.base, &m.members, &m.entries)
+	if errors.Is(err, sql.ErrNoRows) {
+		return m, ErrNotFound
 	}
-	return nil
+	return m, err
 }

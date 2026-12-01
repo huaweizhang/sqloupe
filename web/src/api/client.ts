@@ -52,6 +52,12 @@ export const api = {
     update: (id: number, input: ConnectionInput) => request<Connection>("PUT", `/api/connections/${id}`, input),
     remove: (id: number) => request<void>("DELETE", `/api/connections/${id}`),
     catalog: (id: number) => get<Catalog>(`/api/connections/${id}/catalog`),
+    /**
+     * Shares the knowledge base connection `withId` uses, merging this
+     * connection's own into it; null gives it a base of its own again, as a copy.
+     */
+    shareKnowledge: (id: number, withId: number | null) =>
+      request<Connection>("PUT", `/api/connections/${id}/knowledge-base`, { with: withId }),
     /** Pass the id of a saved connection to test with its stored password. */
     test: (input: ConnectionInput, id?: number) =>
       request<PingResult>("POST", "/api/connections/test", { ...input, id }),

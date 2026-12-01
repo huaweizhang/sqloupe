@@ -20,6 +20,8 @@ export interface ConnectionSettings {
 export interface Connection extends ConnectionSettings {
   id: number;
   hasPassword: boolean;
+  /** The knowledge base the connection uses; connections with the same one share it, on equal terms. */
+  knowledgeBase: number;
   createdAt: string;
   updatedAt: string;
 }

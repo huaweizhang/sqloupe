@@ -293,6 +293,18 @@ export const en: Messages = {
     updated: (when) => `updated ${when}`,
     deleteEntry: "Delete this entry",
     confirmDelete: (topic) => `Delete “${topic}”?`,
+    shareLabel: "Share one knowledge base with another connection",
+    shareNone: "Not shared",
+    confirmShare: (here, others) =>
+      `Have “${here}” and ${others.map((n) => `“${n}”`).join(", ")} share one knowledge base?\nThe entries of both become one set; from then on, whatever is added, changed or deleted on any of the connections applies to all of them.`,
+    nowShared: "Now sharing one knowledge base",
+    sharedBy: (names) => `${names.map((n) => `“${n}”`).join(", ")} share this knowledge base`,
+    leave: (name) => `Take “${name}” out`,
+    confirmLeave: (name, entries) =>
+      `Take “${name}” out of the shared knowledge base?\nIt takes a copy of the current ${plural(entries, "entry", "entries")} along; after that it and the others change apart.`,
+    left: "No longer sharing",
+    databaseMismatch: (here, other) =>
+      `Note: the two connections have different default databases (${here} / ${other}). Entries name tables with their database, so they will not match.`,
   },
 
   tools: {

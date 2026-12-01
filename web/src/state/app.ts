@@ -244,6 +244,15 @@ export async function saveConnection(input: ConnectionInput, id?: number): Promi
   return saved;
 }
 
+/** Reloads the connections, after something changed more than one of them. */
+export async function reloadConnections() {
+  setState("connections", await api.connections.list());
+}
+
+/** The connections using the same knowledge base as `connection`, itself included. */
+export const knowledgeMembers = (connection: Connection) =>
+  state.connections.filter((c) => c.knowledgeBase === connection.knowledgeBase);
+
 /** Deletes a connection together with its tabs (the server does the same). */
 export async function deleteConnection(id: number) {
   await api.connections.remove(id);

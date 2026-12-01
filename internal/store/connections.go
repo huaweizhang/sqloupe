@@ -35,9 +35,12 @@ type ConnectionSettings struct {
 type Connection struct {
 	ID int64 `json:"id"`
 	ConnectionSettings
-	HasPassword bool      `json:"hasPassword"`
-	CreatedAt   time.Time `json:"createdAt"`
-	UpdatedAt   time.Time `json:"updatedAt"`
+	HasPassword bool `json:"hasPassword"`
+	// KnowledgeBase is the knowledge base the connection uses. Connections
+	// with the same one share it, on equal terms; see ShareKnowledge.
+	KnowledgeBase int64     `json:"knowledgeBase"`
+	CreatedAt     time.Time `json:"createdAt"`
+	UpdatedAt     time.Time `json:"updatedAt"`
 }
 
 // ConnectionInput is what a client sends to create or update a connection.
@@ -73,7 +76,7 @@ func (in *ConnectionSettings) Validate() error {
 }
 
 const connectionColumns = `id, name, driver, host, port, username, database, tls, color, readonly,
-	password_enc IS NOT NULL, created_at, updated_at`
+	password_enc IS NOT NULL, knowledge_base_id, created_at, updated_at`
 
 func (s *Store) ListConnections(ctx context.Context) ([]Connection, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+connectionColumns+` FROM connections ORDER BY name COLLATE NOCASE, id`)
@@ -109,10 +112,15 @@ func (s *Store) CreateConnection(ctx context.Context, in ConnectionInput) (Conne
 	var id int64
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		ts := now()
+		// Every connection has a knowledge base, at first one of its own.
+		base, err := newKnowledgeBase(ctx, tx)
+		if err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx, `
-			INSERT INTO connections (name, driver, host, port, username, database, tls, color, readonly, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			in.Name, in.Driver, in.Host, in.Port, in.Username, in.Database, in.TLS, in.Color, in.ReadOnly, ts, ts)
+			INSERT INTO connections (name, driver, host, port, username, database, tls, color, readonly, knowledge_base_id, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			in.Name, in.Driver, in.Host, in.Port, in.Username, in.Database, in.TLS, in.Color, in.ReadOnly, base, ts, ts)
 		if err != nil {
 			return err
 		}
@@ -149,8 +157,16 @@ func (s *Store) UpdateConnection(ctx context.Context, id int64, in ConnectionInp
 	return s.GetConnection(ctx, id)
 }
 
+// DeleteConnection deletes a connection with its tabs and chats. Its
+// knowledge base stays while another connection uses it, and goes with the
+// last one.
 func (s *Store) DeleteConnection(ctx context.Context, id int64) error {
-	return checkAffected(s.db.ExecContext(ctx, `DELETE FROM connections WHERE id = ?`, id))
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		if err := checkAffected(tx.ExecContext(ctx, `DELETE FROM connections WHERE id = ?`, id)); err != nil {
+			return err
+		}
+		return dropUnusedKnowledgeBases(ctx, tx)
+	})
 }
 
 // ConnectionPassword decrypts the stored password ("" when none is stored).
@@ -192,7 +208,7 @@ func scanConnection(row scanner) (Connection, error) {
 	var c Connection
 	var created, updated string
 	err := row.Scan(&c.ID, &c.Name, &c.Driver, &c.Host, &c.Port, &c.Username, &c.Database,
-		&c.TLS, &c.Color, &c.ReadOnly, &c.HasPassword, &created, &updated)
+		&c.TLS, &c.Color, &c.ReadOnly, &c.HasPassword, &c.KnowledgeBase, &created, &updated)
 	c.CreatedAt, c.UpdatedAt = parseTime(created), parseTime(updated)
 	return c, err
 }
