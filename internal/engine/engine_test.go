@@ -330,6 +330,36 @@ func TestCancelStopsServerQuery(t *testing.T) {
 	})
 }
 
+// A dropped tunnel is noticed before the next run, which reconnects instead
+// of failing on a dead stream.
+func TestReconnectsAfterTunnelDrops(t *testing.T) {
+	forEachDriver(t, func(t *testing.T, d dialect, r *runner) {
+		if r.ssh == nil {
+			t.Skip("no tunnel")
+		}
+		r.ok("SELECT 1")
+		alive := func() bool {
+			r.session.mu.Lock()
+			defer r.session.mu.Unlock()
+			return r.session.conn != nil && r.session.conn.alive()
+		}
+		r.ssh.drop()
+		deadline := time.Now().Add(5 * time.Second)
+		for alive() {
+			if time.Now().After(deadline) {
+				t.Fatal("the session did not notice the tunnel drop")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if res := r.ok("SELECT 7").Results[0]; *res.Rows[0][0] != "7" {
+			t.Fatal("no result after reconnecting")
+		}
+		if conns, _ := r.ssh.stats(); conns != 2 {
+			t.Fatalf("SSH connections = %d, want 2", conns)
+		}
+	})
+}
+
 func TestTimeout(t *testing.T) {
 	forEachDriver(t, func(t *testing.T, d dialect, r *runner) {
 		r.timeout = 300 * time.Millisecond
@@ -370,6 +400,7 @@ type runner struct {
 	rowLimit int
 	timeout  time.Duration
 	database string
+	ssh      *sshServer // the tunnel's server, when there is one
 }
 
 func (r *runner) run(stmts ...string) Batch {
@@ -397,17 +428,26 @@ func (r *runner) ok(stmts ...string) Batch {
 	return b
 }
 
+// forEachDriver runs test against each server, directly and again through
+// an SSH tunnel, which cancel requests and KILL QUERY must go through too.
 func forEachDriver(t *testing.T, test func(*testing.T, dialect, *runner)) {
 	for driver, d := range dialects {
-		t.Run(driver, func(t *testing.T) {
-			raw := os.Getenv(d.env)
-			if raw == "" {
-				t.Skipf("%s not set", d.env)
-			}
-			r := &runner{t: t, target: parseTarget(t, driver, raw), session: &Session{}, rowLimit: 1000}
-			t.Cleanup(func() { r.session.reset(true) })
-			test(t, d, r)
-		})
+		for _, via := range []string{"direct", "ssh"} {
+			t.Run(driver+"/"+via, func(t *testing.T) {
+				raw := os.Getenv(d.env)
+				if raw == "" {
+					t.Skipf("%s not set", d.env)
+				}
+				r := &runner{t: t, target: parseTarget(t, driver, raw), session: &Session{}, rowLimit: 1000}
+				if via == "ssh" {
+					noRealSSH(t)
+					r.ssh = startSSHServer(t)
+					r.target.SSH = r.ssh.via()
+				}
+				t.Cleanup(func() { r.session.reset(true) })
+				test(t, d, r)
+			})
+		}
 	}
 }
 

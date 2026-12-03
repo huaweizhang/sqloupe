@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
@@ -78,8 +79,9 @@ func (s *Server) deleteConnection(w http.ResponseWriter, r *http.Request) {
 }
 
 // testConnection tries the submitted settings without saving them. When the
-// form leaves the password untouched (null) for an existing connection, the
-// stored password is used.
+// form leaves the password or SSH secret untouched (null) for an existing
+// connection, the stored one is used. An SSH server whose key is not trusted
+// fails the test with the key, for the user to check and trust.
 func (s *Server) testConnection(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		store.ConnectionInput
@@ -94,7 +96,7 @@ func (s *Server) testConnection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	password := ""
+	password, sshSecret := "", ""
 	switch {
 	case req.Password != nil:
 		password = *req.Password
@@ -105,10 +107,25 @@ func (s *Server) testConnection(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	switch {
+	case req.SSHSecret != nil:
+		sshSecret = *req.SSHSecret
+	case req.ID != 0:
+		var err error
+		if sshSecret, err = s.store.ConnectionSSHSecret(r.Context(), req.ID); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	version, err := engine.Ping(ctx, target(req.ConnectionSettings, password))
+	version, err := engine.Ping(ctx, target(req.ConnectionSettings, password, sshSecret))
+	var hostKey *engine.HostKeyError
+	if errors.As(err, &hostKey) {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": engine.Error{Message: hostKey.Error()}, "sshHostKey": hostKey})
+		return
+	}
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err})
 		return
@@ -128,7 +145,7 @@ func (s *Server) connectionCatalog(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	password, err := s.store.ConnectionPassword(r.Context(), id)
+	t, err := s.savedTarget(r.Context(), conn)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -136,7 +153,7 @@ func (s *Server) connectionCatalog(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
-	catalog, err := engine.LoadCatalog(ctx, target(conn.ConnectionSettings, password))
+	catalog, err := engine.LoadCatalog(ctx, t)
 	if err != nil {
 		// A database error is the expected outcome here, not a server fault.
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
@@ -145,8 +162,23 @@ func (s *Server) connectionCatalog(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, catalog)
 }
 
-func target(c store.ConnectionSettings, password string) engine.Target {
-	return engine.Target{
+// savedTarget is how to reach a saved connection, its secrets decrypted.
+func (s *Server) savedTarget(ctx context.Context, c store.Connection) (engine.Target, error) {
+	password, err := s.store.ConnectionPassword(ctx, c.ID)
+	if err != nil {
+		return engine.Target{}, err
+	}
+	sshSecret := ""
+	if c.SSH.Enabled {
+		if sshSecret, err = s.store.ConnectionSSHSecret(ctx, c.ID); err != nil {
+			return engine.Target{}, err
+		}
+	}
+	return target(c.ConnectionSettings, password, sshSecret), nil
+}
+
+func target(c store.ConnectionSettings, password, sshSecret string) engine.Target {
+	t := engine.Target{
 		Driver:   c.Driver,
 		Host:     c.Host,
 		Port:     c.Port,
@@ -156,4 +188,16 @@ func target(c store.ConnectionSettings, password string) engine.Target {
 		TLS:      c.TLS,
 		ReadOnly: c.ReadOnly,
 	}
+	if c.SSH.Enabled {
+		t.SSH = &engine.SSH{
+			Host:     c.SSH.Host,
+			Port:     c.SSH.Port,
+			Username: c.SSH.Username,
+			Auth:     c.SSH.Auth,
+			KeyPath:  c.SSH.KeyPath,
+			Secret:   sshSecret,
+			HostKey:  c.SSH.HostKey,
+		}
+	}
+	return t
 }

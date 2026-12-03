@@ -26,36 +26,44 @@ const binaryCharset = 63
 type mysqlConn struct {
 	c      *client.Conn
 	target Target
+	// link reaches the server again, for KILL QUERY.
+	link   link
 	broken atomic.Bool // set from the kill goroutine too
 	// databaseSet records that useDatabase left the connection's default.
 	databaseSet bool
 }
 
 func connectMySQL(ctx context.Context, t Target) (conn, error) {
-	c, err := dialMySQL(ctx, t)
+	link, err := dialer(ctx, t)
 	if err != nil {
+		return nil, err
+	}
+	c, err := dialMySQL(ctx, t, link.dial)
+	if err != nil {
+		link.release()
 		return nil, mysqlError(err)
 	}
 	if t.ReadOnly {
 		if _, err := c.Execute("SET SESSION TRANSACTION READ ONLY"); err != nil {
 			c.Close()
+			link.release()
 			return nil, mysqlError(err)
 		}
 	}
-	return &mysqlConn{c: c, target: t}, nil
+	return &mysqlConn{c: c, target: t, link: link}, nil
 }
 
 // dialMySQL opens a raw connection. "prefer" tries TLS and falls back to
 // plain text when the server has no TLS support, like libpq does.
-func dialMySQL(ctx context.Context, t Target) (*client.Conn, error) {
-	c, err := dialMySQLWith(ctx, t, t.TLS)
+func dialMySQL(ctx context.Context, t Target, dial dialFunc) (*client.Conn, error) {
+	c, err := dialMySQLWith(ctx, t, t.TLS, dial)
 	if t.TLS == "prefer" && err != nil && strings.Contains(err.Error(), "does not support TLS") {
-		c, err = dialMySQLWith(ctx, t, "disable")
+		c, err = dialMySQLWith(ctx, t, "disable", dial)
 	}
 	return c, err
 }
 
-func dialMySQLWith(ctx context.Context, t Target, tlsMode string) (*client.Conn, error) {
+func dialMySQLWith(ctx context.Context, t Target, tlsMode string, dial dialFunc) (*client.Conn, error) {
 	addr := net.JoinHostPort(t.Host, strconv.Itoa(t.Port))
 	configure := func(c *client.Conn) error {
 		switch tlsMode {
@@ -67,7 +75,9 @@ func dialMySQLWith(ctx context.Context, t Target, tlsMode string) (*client.Conn,
 		// Without this the server refuses to let procedures return result sets.
 		return c.SetCapability(mysql.CLIENT_MULTI_RESULTS)
 	}
-	return client.ConnectWithContext(ctx, addr, t.Username, t.Password, t.Database, connectTimeout, configure)
+	ctx, cancel := context.WithTimeout(ctx, connectTimeout)
+	defer cancel()
+	return client.ConnectWithDialer(ctx, "", addr, t.Username, t.Password, t.Database, client.Dialer(dial), configure)
 }
 
 // useDatabase sends COM_INIT_DB, the protocol's form of USE. MySQL cannot
@@ -242,7 +252,7 @@ func (m *mysqlConn) kill() {
 func (m *mysqlConn) killQuery() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	killer, err := dialMySQL(ctx, m.target)
+	killer, err := dialMySQL(ctx, m.target, m.link.dial)
 	if err != nil {
 		return err
 	}
@@ -263,9 +273,12 @@ func (m *mysqlConn) fail(err error) error {
 
 func (m *mysqlConn) serverVersion() string { return "MySQL " + m.c.GetServerVersion() }
 
-func (m *mysqlConn) alive() bool { return !m.broken.Load() }
+func (m *mysqlConn) alive() bool { return !m.broken.Load() && m.link.up() }
 
-func (m *mysqlConn) close() error { return m.c.Close() }
+func (m *mysqlConn) close() error {
+	defer m.link.release()
+	return m.c.Close()
+}
 
 func isCall(sql string) bool {
 	fields := strings.Fields(sql)

@@ -258,7 +258,8 @@ select.input {
 .segment {
   flex: 1;
   height: 24px;
-  padding: 0 12px;
+  padding: 0 8px;
+  white-space: nowrap;
   border-radius: var(--radius-sm);
   font-size: var(--text-sm);
   font-weight: 500;
@@ -290,6 +291,8 @@ select.input {
 }
 .toggleTrack {
   position: relative;
+  /* A label that wraps must not squeeze the track. */
+  flex: none;
   width: 30px;
   height: 18px;
   border-radius: 9px;

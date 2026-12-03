@@ -1,10 +1,20 @@
 import CircleCheck from "lucide-solid/icons/circle-check";
 import CircleX from "lucide-solid/icons/circle-x";
-import { createSignal, For, Show } from "solid-js";
+import { createResource, createSignal, For, Match, Show, Switch } from "solid-js";
 import { createStore } from "solid-js/store";
-import type { Connection, ConnectionInput, ConnectionSettings, Driver, PingResult, TLSMode } from "../../api/types";
+import type {
+  Connection,
+  ConnectionInput,
+  ConnectionSettings,
+  Driver,
+  PingResult,
+  SSHAuth,
+  SSHHostKey,
+  TLSMode,
+} from "../../api/types";
 import { api } from "../../api/client";
 import { connectionColors, defaultPort, driverLabel } from "../../lib/format";
+import { fingerprint } from "../../lib/ssh";
 import { connectionTabs, deleteConnection, openTransactionCount, saveConnection } from "../../state/app";
 import { errorMessage, reportError, toast } from "../../state/toast";
 import { editingConnection, setEditingConnection } from "../../state/ui";
@@ -22,6 +32,9 @@ const tlsModes = (): { value: TLSMode; label: string }[] =>
   }));
 
 const drivers = (Object.keys(driverLabel) as Driver[]).map((d) => ({ value: d, label: driverLabel[d] }));
+
+const sshAuths = (): { value: SSHAuth; label: string }[] =>
+  (["password", "key", "agent"] as const).map((value) => ({ value, label: t().connectionDialog.sshAuths[value] }));
 
 export function ConnectionDialog() {
   return (
@@ -42,13 +55,14 @@ function blank(): ConnectionSettings {
     tls: "prefer",
     color: connectionColors[0],
     readOnly: false,
+    ssh: { enabled: false, host: "", port: 22, username: "", auth: "password", keyPath: "", hostKey: "" },
   };
 }
 
 /** Only the editable fields: the API rejects unknown ones such as id. */
 function settingsOf(c: Connection): ConnectionSettings {
   const { name, driver, host, port, username, database, tls, color, readOnly } = c;
-  return { name, driver, host, port, username, database, tls, color, readOnly };
+  return { name, driver, host, port, username, database, tls, color, readOnly, ssh: { ...c.ssh } };
 }
 
 function ConnectionForm(props: { connection?: Connection; onClose: () => void }) {
@@ -57,16 +71,34 @@ function ConnectionForm(props: { connection?: Connection; onClose: () => void })
   // "" in the field means: keep the stored password (or none, for a new connection).
   const [password, setPassword] = createSignal("");
   const [clearPassword, setClearPassword] = createSignal(false);
+  // Likewise for the SSH password or key passphrase.
+  const [sshSecret, setSshSecret] = createSignal("");
   const [testing, setTesting] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
   const [test, setTest] = createSignal<PingResult>();
   const [confirmDelete, setConfirmDelete] = createSignal(false);
 
+  // The stored SSH secret is for the stored auth method: a password is no passphrase.
+  const keepsSshSecret = () => !!editing?.hasSshSecret && form.ssh.auth === editing.ssh.auth;
+  const [trustedFingerprint] = createResource(() => form.ssh.hostKey || undefined, fingerprint);
+
   const input = (): ConnectionInput => ({
     ...form,
     name: form.name.trim() || `${form.host}:${form.port}`,
     password: password() !== "" ? password() : clearPassword() ? "" : editing ? null : "",
+    sshSecret: sshSecret() !== "" ? sshSecret() : keepsSshSecret() ? null : "",
   });
+
+  // Another server has another key.
+  const setSshAddress = (key: "host" | "port", value: string | number) => {
+    setForm("ssh", key, value as never);
+    setForm("ssh", "hostKey", "");
+  };
+
+  const trust = (key: SSHHostKey) => {
+    setForm("ssh", "hostKey", key.key);
+    void runTest();
+  };
 
   const changeDriver = (driver: Driver) => {
     // Follow the default port unless the user typed a custom one.
@@ -215,6 +247,91 @@ function ConnectionForm(props: { connection?: Connection; onClose: () => void })
           </Select>
         </Field>
 
+        <div class={styles.options}>
+          <Toggle checked={form.ssh.enabled} onChange={(v) => setForm("ssh", "enabled", v)}>
+            {t().connectionDialog.ssh} <span class={styles.muted}>{t().connectionDialog.sshHint}</span>
+          </Toggle>
+        </div>
+
+        <Show when={form.ssh.enabled}>
+          <Field label={t().connectionDialog.sshHost}>
+            <TextInput value={form.ssh.host} required onInput={(e) => setSshAddress("host", e.currentTarget.value)} />
+          </Field>
+          <Field label={t().connectionDialog.sshPort}>
+            <TextInput
+              type="number"
+              min="1"
+              max="65535"
+              required
+              value={form.ssh.port}
+              onInput={(e) => setSshAddress("port", e.currentTarget.valueAsNumber || 0)}
+            />
+          </Field>
+
+          <Field label={t().connectionDialog.sshUsername}>
+            <TextInput
+              value={form.ssh.username}
+              required
+              onInput={(e) => setForm("ssh", "username", e.currentTarget.value)}
+            />
+          </Field>
+          <Field label={t().connectionDialog.sshAuth}>
+            <Segmented value={form.ssh.auth} options={sshAuths()} onChange={(v) => setForm("ssh", "auth", v)} />
+          </Field>
+
+          <Switch>
+            <Match when={form.ssh.auth === "password"}>
+              <Field
+                label={t().connectionDialog.sshPassword}
+                hint={keepsSshSecret() ? t().connectionDialog.sshSecretKeep : undefined}
+                style={{ "grid-column": "1 / -1" }}
+              >
+                <TextInput
+                  type="password"
+                  autocomplete="new-password"
+                  value={sshSecret()}
+                  placeholder={keepsSshSecret() ? "••••••••" : ""}
+                  onInput={(e) => setSshSecret(e.currentTarget.value)}
+                />
+              </Field>
+            </Match>
+            <Match when={form.ssh.auth === "key"}>
+              <Field label={t().connectionDialog.sshKeyPath}>
+                <TextInput
+                  value={form.ssh.keyPath}
+                  required
+                  placeholder="~/.ssh/id_ed25519"
+                  onInput={(e) => setForm("ssh", "keyPath", e.currentTarget.value)}
+                />
+              </Field>
+              <Field
+                label={t().connectionDialog.sshPassphrase}
+                hint={keepsSshSecret() ? t().connectionDialog.sshSecretKeep : t().connectionDialog.sshPassphraseHint}
+              >
+                <TextInput
+                  type="password"
+                  autocomplete="new-password"
+                  value={sshSecret()}
+                  placeholder={keepsSshSecret() ? "••••••••" : ""}
+                  onInput={(e) => setSshSecret(e.currentTarget.value)}
+                />
+              </Field>
+            </Match>
+            <Match when={form.ssh.auth === "agent"}>
+              <p class={styles.note}>{t().connectionDialog.sshAgentHint}</p>
+            </Match>
+          </Switch>
+
+          <p class={styles.note}>
+            <Show when={form.ssh.hostKey} fallback={t().connectionDialog.sshHostKeyKnownHosts}>
+              {t().connectionDialog.sshHostKeyTrusted(trustedFingerprint() ?? form.ssh.hostKey.split(/\s+/)[0])}{" "}
+              <button type="button" class={styles.link} onClick={() => setForm("ssh", "hostKey", "")}>
+                {t().connectionDialog.sshForgetHostKey}
+              </button>
+            </Show>
+          </p>
+        </Show>
+
         <Field label={t().connectionDialog.color} style={{ "grid-column": "1 / -1" }}>
           <div class={styles.swatches} role="radiogroup">
             <For each={connectionColors}>
@@ -254,6 +371,16 @@ function ConnectionForm(props: { connection?: Connection; onClose: () => void })
             </Show>
             <span>
               {result().ok ? t().connectionDialog.connected(result().serverVersion!) : result().error?.message}
+              <Show when={result().sshHostKey}>
+                {(key) => (
+                  <>
+                    {" "}
+                    <button type="button" class={styles.link} onClick={() => trust(key())}>
+                      {key().changed ? t().connectionDialog.sshTrustChanged : t().connectionDialog.sshTrust}
+                    </button>
+                  </>
+                )}
+              </Show>
             </span>
           </div>
         )}

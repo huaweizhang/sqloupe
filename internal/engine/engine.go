@@ -23,6 +23,8 @@ type Target struct {
 	Database string
 	TLS      string // disable | prefer | require | verify-full
 	ReadOnly bool
+	// SSH, when set, is the server the database is reached through.
+	SSH *SSH
 }
 
 // Kind is a coarse value category the UI uses for alignment and styling.
@@ -128,6 +130,10 @@ func connect(ctx context.Context, t Target) (conn, error) {
 // Ping opens a connection, reports the server version and closes it again.
 func Ping(ctx context.Context, t Target) (string, error) {
 	c, err := connect(ctx, t)
+	var hostKey *HostKeyError
+	if errors.As(err, &hostKey) {
+		return "", hostKey // the caller may offer to trust the key
+	}
 	if err != nil {
 		return "", asError(err)
 	}

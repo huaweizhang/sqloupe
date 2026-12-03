@@ -57,18 +57,21 @@ func TestGuard(t *testing.T) {
 
 func TestConnectionResponsesOmitPassword(t *testing.T) {
 	h := newTestServer(t)
-	body := `{"name":"pg","driver":"postgres","host":"127.0.0.1","port":5432,"username":"u","password":"pa55-secret","database":"","tls":"disable","color":"","readOnly":false}`
+	body := `{"name":"pg","driver":"postgres","host":"127.0.0.1","port":5432,"username":"u","password":"pa55-secret","database":"","tls":"disable","color":"","readOnly":false,` +
+		`"ssh":{"enabled":true,"host":"bastion","port":22,"username":"me","auth":"password","keyPath":"","hostKey":""},"sshSecret":"tunn3l-secret"}`
 	rec := call(h, "POST", "/api/connections", body)
 	if rec.Code != 201 {
 		t.Fatalf("create: %d %s", rec.Code, rec.Body)
 	}
 	list := call(h, "GET", "/api/connections", "")
 	for _, out := range []string{rec.Body.String(), list.Body.String()} {
-		if strings.Contains(out, "pa55-secret") || strings.Contains(out, `"password"`) {
-			t.Fatalf("response leaks the password: %s", out)
+		for _, leak := range []string{"pa55-secret", "tunn3l-secret", `"password":`, `"sshSecret"`} {
+			if strings.Contains(out, leak) {
+				t.Fatalf("response leaks a secret (%s): %s", leak, out)
+			}
 		}
 	}
-	if !strings.Contains(list.Body.String(), `"hasPassword":true`) {
+	if !strings.Contains(list.Body.String(), `"hasPassword":true`) || !strings.Contains(list.Body.String(), `"hasSshSecret":true`) {
 		t.Fatalf("list = %s", list.Body)
 	}
 }

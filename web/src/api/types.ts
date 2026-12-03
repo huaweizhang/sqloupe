@@ -4,6 +4,20 @@
 
 export type Driver = "postgres" | "mysql";
 export type TLSMode = "disable" | "prefer" | "require" | "verify-full";
+export type SSHAuth = "password" | "key" | "agent";
+
+/** The SSH server to reach the database through. Kept while disabled. */
+export interface SSHSettings {
+  enabled: boolean;
+  host: string;
+  port: number;
+  username: string;
+  auth: SSHAuth;
+  /** The private key file, for auth "key"; "~/" is the home directory. */
+  keyPath: string;
+  /** The trusted server key, authorized_keys format; "" = the one in ~/.ssh/known_hosts. */
+  hostKey: string;
+}
 
 export interface ConnectionSettings {
   name: string;
@@ -15,26 +29,40 @@ export interface ConnectionSettings {
   tls: TLSMode;
   color: string;
   readOnly: boolean;
+  ssh: SSHSettings;
 }
 
 export interface Connection extends ConnectionSettings {
   id: number;
   hasPassword: boolean;
+  /** An SSH password or key passphrase is stored. */
+  hasSshSecret: boolean;
   /** The knowledge base the connection uses; connections with the same one share it, on equal terms. */
   knowledgeBase: number;
   createdAt: string;
   updatedAt: string;
 }
 
-/** `password: null` keeps the stored password; `""` removes it. */
+/** `password: null` keeps the stored password; `""` removes it. Likewise `sshSecret`. */
 export interface ConnectionInput extends ConnectionSettings {
   password: string | null;
+  /** The SSH password or key passphrase. */
+  sshSecret: string | null;
+}
+
+/** An SSH server key that is not trusted yet: unknown, or not the one trusted before. */
+export interface SSHHostKey {
+  /** authorized_keys format, as SSHSettings.hostKey takes it. */
+  key: string;
+  fingerprint: string;
+  changed: boolean;
 }
 
 export interface PingResult {
   ok: boolean;
   serverVersion?: string;
   error?: DbError;
+  sshHostKey?: SSHHostKey;
 }
 
 /** An editor tab. It belongs to one connection for its whole life. */

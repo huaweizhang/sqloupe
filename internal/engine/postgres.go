@@ -23,7 +23,8 @@ var pgTypes = pgtype.NewMap()
 // postgresConn uses pgconn directly: the simple query protocol returns every
 // value as text and reports a command tag for each statement.
 type postgresConn struct {
-	pg *pgconn.PgConn
+	pg   *pgconn.PgConn
+	link link
 	// searchPathSet records that useDatabase changed search_path.
 	searchPathSet bool
 }
@@ -55,11 +56,22 @@ func connectPostgres(ctx context.Context, t Target) (conn, error) {
 		return &pgconn.CancelRequestContextWatcherHandler{Conn: pg, DeadlineDelay: 5 * time.Second}
 	}
 
+	link, err := dialer(ctx, t)
+	if err != nil {
+		return nil, err
+	}
+	if t.SSH != nil {
+		cfg.DialFunc = pgconn.DialFunc(link.dial)
+		// The host is resolved where it is dialled: on the SSH server.
+		cfg.LookupFunc = func(_ context.Context, host string) ([]string, error) { return []string{host}, nil }
+	}
+
 	pg, err := pgconn.ConnectConfig(ctx, cfg)
 	if err != nil {
+		link.release()
 		return nil, postgresError(err)
 	}
-	return &postgresConn{pg: pg}, nil
+	return &postgresConn{pg: pg, link: link}, nil
 }
 
 // useDatabase puts the schema first on search_path, keeping public after it
@@ -168,11 +180,12 @@ func (c *postgresConn) serverVersion() string {
 	return "PostgreSQL " + c.pg.ParameterStatus("server_version")
 }
 
-func (c *postgresConn) alive() bool { return !c.pg.IsClosed() }
+func (c *postgresConn) alive() bool { return !c.pg.IsClosed() && c.link.up() }
 
 func (c *postgresConn) close() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
+	defer c.link.release()
 	return c.pg.Close(ctx)
 }
 

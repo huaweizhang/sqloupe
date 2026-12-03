@@ -115,8 +115,7 @@ func (s *Server) runTab(w http.ResponseWriter, r *http.Request) {
 	batch, err := s.engine.Session(tabID).Run(ctx, engine.Request{
 		ConnectionID: conn.ID,
 		Target: func(ctx context.Context) (engine.Target, error) {
-			password, err := s.store.ConnectionPassword(ctx, conn.ID)
-			return target(conn.ConnectionSettings, password), err
+			return s.savedTarget(ctx, conn)
 		},
 		Database:   req.Database,
 		Statements: req.Statements,
@@ -171,12 +170,12 @@ func (s *Server) explainTab(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	password, err := s.store.ConnectionPassword(ctx, conn.ID)
+	t, err := s.savedTarget(ctx, conn)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	plan, err := engine.Explain(ctx, target(conn.ConnectionSettings, password), req.Database, req.SQL)
+	plan, err := engine.Explain(ctx, t, req.Database, req.SQL)
 	if err != nil {
 		// Refusals and database errors are answers for the model, not faults.
 		writeJSON(w, http.StatusOK, map[string]string{"error": err.Error()})
