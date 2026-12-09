@@ -34,6 +34,10 @@ export function Workspace(props: { tab: Tab; connection: Connection }) {
 
   const runScope = async (scope: "current" | "all") => {
     const script = editor()?.script(scope);
+    if (script && "problem" in script) {
+      toast(script.problem, "error");
+      return;
+    }
     if (!script?.statements.length) {
       toast(t().workspace.nothingToRun);
       return;

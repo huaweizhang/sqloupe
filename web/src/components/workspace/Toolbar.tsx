@@ -1,5 +1,6 @@
 import History from "lucide-solid/icons/rotate-ccw-clock";
 import Lock from "lucide-solid/icons/lock";
+import Network from "lucide-solid/icons/network";
 import Play from "lucide-solid/icons/play";
 import Sparkles from "lucide-solid/icons/sparkles";
 import Square from "lucide-solid/icons/square";
@@ -10,6 +11,7 @@ import { cancelRun, endTransaction, runOf, setTabDatabase, state } from "../../s
 import { catalogOf } from "../../state/catalog";
 import { chatOpen, toggleChat } from "../../state/ui";
 import { HistoryDialog } from "../dialogs/HistoryDialog";
+import { isCrossScript } from "../../lib/cross-sql";
 import { Button, IconButton } from "../ui/Button";
 import styles from "./Workspace.module.css";
 
@@ -26,6 +28,12 @@ export function Toolbar(props: ToolbarProps) {
   return (
     <div class={styles.toolbar}>
       <DatabasePicker tab={props.tab} connection={props.connection} />
+
+      <Show when={isCrossScript(props.tab.content)}>
+        <span class={styles.readOnly} title={t().cross.badgeHint}>
+          <Network /> {t().cross.badge}
+        </span>
+      </Show>
 
       <Show when={props.connection?.readOnly}>
         <span class={styles.readOnly}>

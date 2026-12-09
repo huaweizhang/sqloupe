@@ -29,6 +29,7 @@ import {
 import { lang, t } from "../../i18n";
 import type { EditorSnapshot } from "../../lib/ai-context";
 import { applyChange, type EditorChange } from "../../lib/ai-tools";
+import { isCrossScript, parseCross } from "../../lib/cross-sql";
 import { baseName, formatSize, MAX_TEXT_FILE_BYTES, readTextFile } from "../../lib/text-file";
 import { hasDefaultTitle, renameTab, runOf, setTabContent, state, type Run } from "../../state/app";
 import { reportError } from "../../state/toast";
@@ -153,9 +154,14 @@ export function SqlEditor(props: SqlEditorProps) {
       ],
     });
 
-  const script = (scope: "current" | "all"): Script => {
+  const script = (scope: "current" | "all"): Script | { problem: string } => {
     const doc = view.state.doc.toString();
     const { from, to, head, empty } = view.state.selection.main;
+    if (isCrossScript(doc)) {
+      const driverOf = (name: string) => state.connections.find((c) => c.name === name)?.driver;
+      const parsed = parseCross(doc, driverOf, scope === "all" ? undefined : head);
+      return "problem" in parsed ? { problem: t().cross.problem(parsed.problem) } : parsed.script;
+    }
     // A piece of the document may sit under a DELIMITER set above it; history
     // then records that DELIMITER line too, so that the entry replays.
     if (scope === "current" && !empty) {

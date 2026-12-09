@@ -175,6 +175,31 @@ export const en: Messages = {
     characters: (n) => plural(n, "character", "characters"),
   },
 
+  cross: {
+    badge: "Cross-database",
+    badgeHint:
+      "Cross-database query: -- @conn <connection> AS <name> starts a step that runs read-only on that connection; -- @local combines the earlier steps' rows in a local SQLite database. ⌘↵ runs up to the step at the cursor, ⇧⌘↵ runs all",
+    running: (steps: number) => `Running ${plural(steps, "step", "steps")}…`,
+    failedAt: (n: number) => `Step ${n} failed`,
+    batches: (n: number) => `${n} batches`,
+    batchesHint:
+      "Too many values to use at once, so the step ran in batches and the rows were combined; aggregates, ORDER BY, LIMIT and DISTINCT apply per batch",
+    problem: (p) => {
+      switch (p.kind) {
+        case "codeBeforeFirstStep":
+          return "A cross-database script starts with -- @conn or -- @local; there can be no SQL before the first step";
+        case "badDirective":
+          return `Cannot read this line: ${p.line}. Write -- @conn <connection> AS <name>, or -- @local [AS <name>]`;
+        case "unknownConnection":
+          return `Step ${p.step}: no connection is named "${p.name}"`;
+        case "emptyStep":
+          return `Step ${p.step} has no SQL`;
+        case "manyStatements":
+          return `Step ${p.step} has more than one statement; each step is one`;
+      }
+    },
+  },
+
   shortcuts: {
     runCurrent: "Run statement",
     runAll: "Run all",

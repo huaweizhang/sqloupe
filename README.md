@@ -101,6 +101,34 @@ make            # 先构建前端，再编译成 bin/sqloupe
 
 快捷键：`⌘↵` 运行光标所在语句（有选区时运行选区），`⇧⌘↵` 运行全部；结果表格中可用方向键移动，`⌘C` 复制单元格，`↵` 或双击查看完整值。
 
+## 跨库查询
+
+一个标签页里可以写多步脚本，每一步在不同的连接上执行，最后在本机合并。每一步以一行指令开头：
+
+```sql
+-- @conn 订单库 AS o
+SELECT customer_id, amount FROM orders WHERE created_at >= '2024-01-01';
+
+-- @conn 客户库 AS c
+SELECT id, name FROM customers WHERE id IN ({{o.customer_id}});
+
+-- @local
+SELECT c.name, count(*) AS orders, dec_sum(o.amount) AS total
+FROM o JOIN c ON c.id = o.customer_id
+GROUP BY c.name
+ORDER BY total COLLATE decimal DESC;
+```
+
+- `-- @conn 连接名 AS 名字`：在这个已保存的连接上执行下面这条语句，结果记作表 `名字`。连接名按全名精确匹配，有重名时会提示先改名。
+- `-- @local [AS 名字]`：在本机一个内存 SQLite 库里执行，前面各步的结果都是这里的表。
+- `{{名字.列}}`：展开成前面某一步这一列去重后的值，用逗号分开，可以直接放进 `IN (…)`。数字列的规范数字原样写入，其他值按目标库的规则加引号转义；没有值时展开成 `NULL`。这是文本替换，只应该放在写值的位置。
+- 一步引用的值超过 1000 个时分批执行，再把各批的行合并，结果上会标出"分 N 批"。因此这一步里的聚合、`ORDER BY`、`LIMIT` 和 `DISTINCT` 都是每批各自生效；需要整体结果时，把它们放到后面的 `@local` 步骤里做。每一步最多只能有一个引用超过 1000 个值。
+- 远端步骤总是只读执行（即使连接没有设成只读），并且只能是一条 `SELECT`、`WITH … SELECT`、`TABLE`、`VALUES` 或 `SHOW`；本地步骤只能是一条 `SELECT`、`WITH … SELECT` 或 `VALUES`。
+- 本地库里，前面步骤的数字列以文本形式保存原值，比较、排序、`min`/`max` 按数值进行，不会丢精度。但 `amount + 1`、`sum(amount)` 这样的运算会变成浮点数，金额请用精确的十进制函数：`dec_add(a, b, …)`、`dec_sub(a, b)`、`dec_mul(a, b)`、`dec_div(a, b, 小数位)`、`dec_round(x, 小数位)`、`dec_cmp(a, b)`（返回 -1、0、1），以及聚合函数 `dec_sum(x)`（也可以作窗口函数）。这些函数的结果是文本，排序时要写 `ORDER BY total COLLATE decimal`，否则会按字符串排。
+- 每一步最多读 100 万行，超过就报错，不会悄悄截断；一个脚本最多 32 步。
+- `⌘↵` 从第一步执行到光标所在的那一步，`⇧⌘↵` 执行全部。每一步的结果是一个结果页签，出错时标出是第几步。整个脚本作为一条记录写入历史。
+
+
 ## 数据与安全
 
 `data.db`（SQLite）放在数据目录里，保存连接配置、执行历史（保留最近 1 万条）、标签页内容、AI 对话和知识库、设置。连接密码和 AI 的 API Key 用 AES-256-GCM 加密后存进 `data.db`，加密用的是一个 32 字节的随机密钥，它的存放位置由 `-key-store` 决定：

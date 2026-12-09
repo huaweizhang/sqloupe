@@ -51,6 +51,7 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("PATCH /api/tabs/{id}", s.updateTab)
 	mux.HandleFunc("DELETE /api/tabs/{id}", s.deleteTab)
 	mux.HandleFunc("POST /api/tabs/{id}/run", s.runTab)
+	mux.HandleFunc("POST /api/tabs/{id}/cross-run", s.crossRunTab)
 	mux.HandleFunc("POST /api/tabs/{id}/cancel", s.cancelTab)
 	mux.HandleFunc("POST /api/tabs/{id}/explain", s.explainTab)
 	mux.HandleFunc("GET /api/transactions", s.listTransactions)

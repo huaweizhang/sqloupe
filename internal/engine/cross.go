@@ -1,0 +1,503 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+
+	"sqloupe/internal/lang"
+)
+
+// A cross-database run executes a script step by step. A remote step runs
+// one query on a saved connection and keeps its rows under an alias; a local
+// step runs one query on an in-memory SQLite database that holds those rows
+// as tables. A remote step can use the values of an earlier column as an IN
+// list: {{alias.column}}.
+
+const (
+	// crossMaxSteps bounds the steps of one script.
+	crossMaxSteps = 32
+	// crossMaxRows bounds the rows one step may keep, across its batches.
+	crossMaxRows = 1_000_000
+	// crossBatchSize is the most values one {{alias.column}} expands to in a
+	// remote statement; more are split into batches.
+	crossBatchSize = 1000
+)
+
+// CrossStep is one step of a cross-database script.
+type CrossStep struct {
+	// Connection is the name of a saved connection; "" runs the step locally.
+	Connection string `json:"connection"`
+	// Alias names the step's rows for later steps. Required for remote steps.
+	Alias string `json:"alias"`
+	SQL   string `json:"sql"`
+}
+
+// CrossRequest is a cross-database script to run in a tab's session.
+type CrossRequest struct {
+	Steps []CrossStep
+	// Target resolves a saved connection by name. It is called once per
+	// remote step; the step always connects read-only.
+	Target   func(ctx context.Context, name string) (Target, error)
+	RowLimit int           // rows of each step shown
+	Timeout  time.Duration // for the whole script; 0 = none
+}
+
+// RunCross runs a cross-database script. It holds the tab's session like a
+// batch does, so cancelling the tab stops it and two runs cannot overlap,
+// but it never uses the session's connection: an open transaction there is
+// left as it is. Each result is one step, and Batch.ErrorStatement is the
+// failing step. The returned error is only ErrBusy.
+func (s *Session) RunCross(ctx context.Context, req CrossRequest) (Batch, error) {
+	if !s.running.TryLock() {
+		return Batch{}, ErrBusy
+	}
+	defer s.running.Unlock()
+
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	if req.Timeout > 0 {
+		var stop context.CancelFunc
+		ctx, stop = context.WithTimeout(ctx, req.Timeout)
+		defer stop()
+	}
+	s.setCancel(cancel)
+	defer s.setCancel(nil)
+
+	start := time.Now()
+	b := Batch{Status: StatusOK, Results: []Result{}, ErrorStatement: -1}
+	if step, err := runCross(ctx, req, &b); err != nil {
+		if ctx.Err() != nil {
+			err = context.Cause(ctx)
+		}
+		b.Status = statusOf(ctx)
+		b.Error = asError(err)
+		b.ErrorStatement = step
+	}
+	b.Transaction = s.TxState()
+	b.DurationMs = millis(time.Since(start))
+	return b, nil
+}
+
+var aliasPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,62}$`)
+
+// validateCross checks the script before anything runs. It returns the
+// index of the offending step, or -1.
+func validateCross(ctx context.Context, steps []CrossStep) (int, error) {
+	msg := func(zh, en string, args ...any) error {
+		return errors.New(fmt.Sprintf(lang.Pick(ctx, zh, en), args...))
+	}
+	if len(steps) == 0 {
+		return -1, msg("没有要执行的步骤", "no steps to run")
+	}
+	if len(steps) > crossMaxSteps {
+		return -1, msg("步骤太多：最多 %d 步", "too many steps: at most %d", crossMaxSteps)
+	}
+	seen := map[string]bool{}
+	for i, st := range steps {
+		if strings.TrimSpace(st.SQL) == "" {
+			return i, msg("第 %d 步没有 SQL", "step %d has no SQL", i+1)
+		}
+		if st.Alias == "" {
+			if st.Connection != "" {
+				return i, msg("第 %d 步要用 AS 起个名字，后面的步骤才能引用它的结果", "step %d needs a name (AS …) for later steps to use its rows", i+1)
+			}
+			continue
+		}
+		if !aliasPattern.MatchString(st.Alias) || strings.HasPrefix(strings.ToLower(st.Alias), "sqlite_") {
+			return i, msg("第 %d 步的名字 %q 不能用：只能用字母、数字和下划线，不能以数字或 sqlite_ 开头", "step %d: %q cannot be used as a name: use letters, digits and underscores, not starting with a digit or sqlite_", i+1, st.Alias)
+		}
+		key := strings.ToLower(st.Alias)
+		if seen[key] {
+			return i, msg("第 %d 步的名字 %s 和前面的步骤重复", "step %d: the name %s is already used by an earlier step", i+1, st.Alias)
+		}
+		seen[key] = true
+	}
+	return -1, nil
+}
+
+func runCross(ctx context.Context, req CrossRequest, b *Batch) (int, error) {
+	if step, err := validateCross(ctx, req.Steps); err != nil {
+		return step, err
+	}
+	local, err := openLocal(ctx)
+	if err != nil {
+		return -1, err
+	}
+	defer local.close()
+
+	for i, st := range req.Steps {
+		var res Result
+		var rows [][]*string
+		if st.Connection == "" {
+			res, rows, err = runLocalStep(ctx, local, st, req.RowLimit)
+		} else {
+			res, rows, err = runRemoteStep(ctx, local, req, st)
+		}
+		if err == nil && ctx.Err() != nil {
+			err = context.Cause(ctx)
+		}
+		if err != nil {
+			return i, stepError(ctx, err)
+		}
+		if st.Alias != "" {
+			if err := local.load(ctx, st.Alias, res.Columns, rows); err != nil {
+				return i, err
+			}
+		}
+		res.Statement = i
+		res.Label = st.Alias
+		if st.Connection != "" {
+			res.Label += " · " + st.Connection
+		} else if res.Label == "" {
+			res.Label = lang.Pick(ctx, "本地", "local")
+		}
+		b.Results = append(b.Results, res)
+	}
+	return -1, nil
+}
+
+func stepError(ctx context.Context, err error) error {
+	var capErr *rowCapError
+	if errors.As(err, &capErr) {
+		return fmt.Errorf(lang.Pick(ctx, "结果超过 %d 行，跨库查询的一步最多保留这么多行；请加条件缩小范围", "the result has more than %d rows, the most a step of a cross-database query keeps; narrow it down"), capErr.max)
+	}
+	return err
+}
+
+// --- local steps --------------------------------------------------------------
+
+func runLocalStep(ctx context.Context, local *localDB, st CrossStep, rowLimit int) (Result, [][]*string, error) {
+	query, err := expandRefs(ctx, local, st.SQL, quoteSQLite, 0)
+	if err != nil {
+		return Result{}, nil, err
+	}
+	if err := checkCrossQuery(ctx, query[0], "sqlite"); err != nil {
+		return Result{}, nil, err
+	}
+	return local.query(ctx, query[0], rowLimit, st.Alias != "", crossMaxRows)
+}
+
+// --- remote steps -------------------------------------------------------------
+
+func runRemoteStep(ctx context.Context, local *localDB, req CrossRequest, st CrossStep) (Result, [][]*string, error) {
+	t, err := req.Target(ctx, st.Connection)
+	if err != nil {
+		return Result{}, nil, err
+	}
+	// Placeholders are checked as NULL: the values are literals, quoted for
+	// the server, and must not decide whether the statement is allowed.
+	if err := checkCrossQuery(ctx, refPattern.ReplaceAllString(st.SQL, "NULL"), t.Driver); err != nil {
+		return Result{}, nil, err
+	}
+	t.ReadOnly = true // whatever the saved connection says
+	c, err := connect(ctx, t)
+	if err != nil {
+		return Result{}, nil, asError(err)
+	}
+	defer c.close()
+
+	quote, err := quoterFor(ctx, c, t.Driver)
+	if err != nil {
+		return Result{}, nil, err
+	}
+	queries, err := expandRefs(ctx, local, st.SQL, quote, crossBatchSize)
+	if err != nil {
+		return Result{}, nil, err
+	}
+
+	start := time.Now()
+	var res Result
+	var rows [][]*string
+	for _, q := range queries {
+		left := crossMaxRows - len(rows)
+		sets, err := c.exec(ctx, q, left+1, c.stopsEarly(q))
+		if err != nil {
+			e := asError(err)
+			if len(queries) > 1 || q != st.SQL {
+				// The position is in the expanded text, not in the editor.
+				copied := *e
+				copied.Position = 0
+				e = &copied
+			}
+			return Result{}, nil, e
+		}
+		if len(sets) != 1 || sets[0].Columns == nil {
+			return Result{}, nil, errors.New(lang.Pick(ctx, "远端步骤要返回一个结果集", "a remote step must return one result set"))
+		}
+		set := sets[0]
+		if res.Columns == nil {
+			res.Columns = set.Columns
+		} else if len(set.Columns) != len(res.Columns) {
+			return Result{}, nil, errors.New(lang.Pick(ctx, "各批返回的列不一致", "the batches returned different columns"))
+		}
+		if set.RowCount > int64(left) {
+			return Result{}, nil, &rowCapError{crossMaxRows}
+		}
+		rows = append(rows, set.Rows...)
+	}
+	res.RowCount = int64(len(rows))
+	res.Rows = rows[:min(len(rows), req.RowLimit)]
+	res.Truncated = len(rows) > len(res.Rows)
+	res.Command = fmt.Sprintf("SELECT %d", res.RowCount)
+	res.DurationMs = millis(time.Since(start))
+	if len(queries) > 1 {
+		res.Batches = len(queries)
+	}
+	return res, rows, nil
+}
+
+// checkCrossQuery allows one statement that only reads, the way the early
+// stop decides it: SELECT, WITH, TABLE, VALUES (or SHOW, remotely) with no
+// INSERT, UPDATE, DELETE, MERGE or INTO anywhere. MySQL's executable
+// comments are refused, since what they run cannot be told from the text.
+func checkCrossQuery(ctx context.Context, sql, driver string) error {
+	refuse := func(zh, en string) error { return &Error{Message: lang.Pick(ctx, zh, en)} }
+	if driver == "mysql" && (strings.Contains(sql, "/*!") || strings.Contains(sql, "/*M!")) {
+		return refuse("跨库查询的步骤里不能用可执行注释（/*! … */）", "executable comments (/*! … */) are not allowed in a cross-database step")
+	}
+	if extraStatement(sql, driver) {
+		return refuse("每一步只能有一条语句", "a step must be a single statement")
+	}
+	rest, ok := skipComments(sql, driver)
+	if !ok {
+		return refuse("注释没有结束", "unterminated comment")
+	}
+	word := strings.ToUpper(firstWord.FindString(rest))
+	allowed := word == "SELECT" || word == "WITH" || word == "VALUES"
+	if driver != "sqlite" {
+		allowed = allowed || word == "TABLE" || word == "SHOW"
+	}
+	if !allowed || writeWord.MatchString(rest) {
+		if driver == "sqlite" {
+			return refuse("本地步骤只能是一条 SELECT、WITH … SELECT 或 VALUES 查询",
+				"a local step must be one SELECT, WITH … SELECT or VALUES statement")
+		}
+		return refuse("跨库查询的步骤只读：只能是一条 SELECT、WITH … SELECT、TABLE、VALUES 或 SHOW（不能有 INSERT、UPDATE、DELETE、MERGE 或 INTO）",
+			"a cross-database step only reads: one SELECT, WITH … SELECT, TABLE, VALUES or SHOW statement (no INSERT, UPDATE, DELETE, MERGE or INTO)")
+	}
+	return nil
+}
+
+// extraStatement reports whether sql holds a second statement after a
+// top-level semicolon. Quotes and comments are skipped, with each driver's
+// rules: backslash escapes in MySQL strings, dollar quoting in PostgreSQL.
+func extraStatement(sql, driver string) bool {
+	end := -1
+	for i := 0; i < len(sql); i++ {
+		switch ch := sql[i]; {
+		case ch == '\'' || ch == '"' || ch == '`' || (ch == '[' && driver == "sqlite"):
+			close := ch
+			if ch == '[' {
+				close = ']'
+			}
+			for i++; i < len(sql); i++ {
+				if driver == "mysql" && sql[i] == '\\' && ch != '`' {
+					i++
+					continue
+				}
+				if sql[i] == close {
+					if i+1 < len(sql) && sql[i+1] == close && ch != '[' {
+						i++
+						continue
+					}
+					break
+				}
+			}
+		case ch == '-' && strings.HasPrefix(sql[i:], "--"), ch == '#' && driver == "mysql":
+			for i < len(sql) && sql[i] != '\n' {
+				i++
+			}
+		case ch == '/' && strings.HasPrefix(sql[i:], "/*"):
+			j := strings.Index(sql[i+2:], "*/")
+			if j < 0 {
+				return true // unterminated: cannot tell
+			}
+			i += 2 + j + 1
+		case ch == '$' && driver == "postgres":
+			if tag := dollarTag.FindString(sql[i:]); tag != "" {
+				j := strings.Index(sql[i+len(tag):], tag)
+				if j < 0 {
+					return true
+				}
+				i += len(tag) + j + len(tag) - 1
+			}
+		case ch == ';':
+			end = i
+		default:
+			if end >= 0 && !isSpace(ch) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+var dollarTag = regexp.MustCompile(`^\$([A-Za-z_][A-Za-z0-9_]*)?\$`)
+
+func isSpace(ch byte) bool {
+	return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\f' || ch == '\v'
+}
+
+// --- {{alias.column}} ---------------------------------------------------------
+
+var (
+	refPattern = regexp.MustCompile(`\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*([^{}]*?)\s*\}\}`)
+	// canonicalNumber is a number as a server prints it: no leading zeros
+	// or plus sign, no exponent. Only such values of number columns are
+	// written as number literals; everything else is quoted.
+	canonicalNumber = regexp.MustCompile(`^-?(0|[1-9][0-9]*)(\.[0-9]+)?$`)
+)
+
+// A quoter writes a value as a literal of the target's SQL.
+type quoter func(value string) string
+
+func quoteSQLite(v string) string { return "'" + strings.ReplaceAll(v, "'", "''") + "'" }
+
+// quoterFor asks the server how its string literals read: MySQL treats a
+// backslash as an escape unless sql_mode has NO_BACKSLASH_ESCAPES;
+// PostgreSQL does only with standard_conforming_strings off.
+func quoterFor(ctx context.Context, c conn, driver string) (quoter, error) {
+	var probe, escapingWhen string
+	switch driver {
+	case "mysql":
+		probe = "SELECT @@SESSION.sql_mode"
+	case "postgres":
+		probe = "SHOW standard_conforming_strings"
+		escapingWhen = "off"
+	default:
+		return quoteSQLite, nil
+	}
+	sets, err := c.exec(ctx, probe, 1, false)
+	if err != nil {
+		return nil, asError(err)
+	}
+	value := ""
+	if len(sets) > 0 && len(sets[0].Rows) > 0 && len(sets[0].Rows[0]) > 0 && sets[0].Rows[0][0] != nil {
+		value = *sets[0].Rows[0][0]
+	}
+	backslash := false
+	switch driver {
+	case "mysql":
+		backslash = !strings.Contains(strings.ToUpper(value), "NO_BACKSLASH_ESCAPES")
+	case "postgres":
+		backslash = strings.EqualFold(value, escapingWhen)
+	}
+	return quoteString(backslash), nil
+}
+
+func quoteString(backslash bool) quoter {
+	return func(v string) string {
+		if backslash {
+			v = strings.ReplaceAll(v, `\`, `\\`)
+		}
+		return "'" + strings.ReplaceAll(v, "'", "''") + "'"
+	}
+}
+
+// literal writes one value: a number column's canonical numbers stay bare,
+// everything else is a quoted string.
+func literal(v string, kind Kind, quote quoter) string {
+	if kind == KindNumber && canonicalNumber.MatchString(v) {
+		return v
+	}
+	return quote(v)
+}
+
+// expandRefs replaces each {{alias.column}} with the column's distinct
+// values as a comma-separated list of literals, NULL when there are none.
+// With batch > 0, a list longer than batch is split, and one statement is
+// returned per part; only one list may be that long.
+func expandRefs(ctx context.Context, local *localDB, sql string, quote quoter, batch int) ([]string, error) {
+	matches := refPattern.FindAllStringSubmatchIndex(sql, -1)
+	if len(matches) == 0 {
+		return []string{sql}, nil
+	}
+	type list struct{ items []string }
+	lists := map[string]*list{}
+	split := ""
+	for _, m := range matches {
+		alias, column := sql[m[2]:m[3]], sql[m[4]:m[5]]
+		key := strings.ToLower(alias) + "." + column
+		if lists[key] != nil {
+			continue
+		}
+		cols, ok := local.columns(alias)
+		if !ok {
+			return nil, fmt.Errorf(lang.Pick(ctx, "{{%s.%s}}：前面没有叫 %s 的步骤", "{{%s.%s}}: no earlier step is named %s"), alias, column, alias)
+		}
+		col, ok := findColumn(cols, column)
+		if !ok {
+			return nil, fmt.Errorf(lang.Pick(ctx, "{{%s.%s}}：%s 没有这一列", "{{%s.%s}}: %s has no such column"), alias, column, alias)
+		}
+		values, err := local.values(ctx, alias, col.Name)
+		if err != nil {
+			return nil, err
+		}
+		items := make([]string, len(values))
+		for i, v := range values {
+			items[i] = literal(v, col.Kind, quote)
+		}
+		lists[key] = &list{items}
+		if batch > 0 && len(items) > batch {
+			if split != "" {
+				return nil, errors.New(lang.Pick(ctx,
+					fmt.Sprintf("一步里只能有一个值超过 %d 个的列表需要分批（%s 和 %s 都超过了）", batch, split, key),
+					fmt.Sprintf("only one list in a step may need batches of %d values (%s and %s both do)", batch, split, key)))
+			}
+			split = key
+		}
+	}
+
+	write := func(part []string) string {
+		var b strings.Builder
+		last := 0
+		for _, m := range matches {
+			b.WriteString(sql[last:m[0]])
+			key := strings.ToLower(sql[m[2]:m[3]]) + "." + sql[m[4]:m[5]]
+			items := lists[key].items
+			if key == split {
+				items = part
+			}
+			if len(items) == 0 {
+				b.WriteString("NULL") // IN (NULL) matches nothing
+			} else {
+				b.WriteString(strings.Join(items, ", "))
+			}
+			last = m[1]
+		}
+		b.WriteString(sql[last:])
+		return b.String()
+	}
+
+	if split == "" {
+		return []string{write(nil)}, nil
+	}
+	all := lists[split].items
+	var out []string
+	for i := 0; i < len(all); i += batch {
+		out = append(out, write(all[i:min(i+batch, len(all))]))
+	}
+	return out, nil
+}
+
+// findColumn matches a column name exactly, else case-insensitively when
+// that is unambiguous.
+func findColumn(cols []Column, name string) (Column, bool) {
+	var found []Column
+	for _, c := range cols {
+		if c.Name == name {
+			return c, true
+		}
+		if strings.EqualFold(c.Name, name) {
+			found = append(found, c)
+		}
+	}
+	if len(found) == 1 {
+		return found[0], true
+	}
+	return Column{}, false
+}

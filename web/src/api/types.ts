@@ -106,6 +106,17 @@ export interface Result {
   command: string;
   affectedRows: number;
   durationMs: number;
+  /** A step of a cross-database run: its name and connection. */
+  label?: string;
+  /** How many statements a cross-database step was split into, when more than one. */
+  batches?: number;
+}
+
+/** One step of a cross-database script: on a saved connection by name, or local ("" ). */
+export interface CrossStep {
+  connection: string;
+  alias: string;
+  sql: string;
 }
 
 export interface DbError {

@@ -58,6 +58,11 @@ type Result struct {
 	Command         string  `json:"command"` // e.g. "UPDATE 3" (postgres) or "OK" (mysql)
 	AffectedRows    int64   `json:"affectedRows"`
 	DurationMs      float64 `json:"durationMs"`
+	// Label names a step of a cross-database run: its alias and connection.
+	Label string `json:"label,omitempty"`
+	// Batches is how many statements a cross-database step was split into,
+	// when more than one.
+	Batches int `json:"batches,omitempty"`
 }
 
 // Error is a database error with whatever detail the server provided.

@@ -4,8 +4,12 @@ import type { Script } from "../lib/split-sql";
 
 /** What the rest of the UI may ask of the SQL editor. */
 export interface EditorHandle {
-  /** What to run: the selection, else the statement at the cursor; or everything. */
-  script(scope: "current" | "all"): Script;
+  /**
+   * What to run: the selection, else the statement at the cursor; or
+   * everything. A cross-database script runs whole, or up to the step at
+   * the cursor; `problem` says why it cannot run.
+   */
+  script(scope: "current" | "all"): Script | { problem: string };
 }
 
 export const [editor, setEditor] = createSignal<EditorHandle>();

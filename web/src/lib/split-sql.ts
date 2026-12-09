@@ -1,4 +1,4 @@
-import type { Driver } from "../api/types";
+import type { CrossStep, Driver } from "../api/types";
 
 /** A statement and where it sits in the source text (UTF-16 offsets). */
 export interface Statement {
@@ -17,6 +17,8 @@ export interface Statement {
 export interface Script {
   statements: Statement[];
   source: string;
+  /** Set for a cross-database script: its steps, one per statement. */
+  cross?: CrossStep[];
 }
 
 /**

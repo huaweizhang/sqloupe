@@ -181,6 +181,7 @@ function Outcome(props: { run: Run; batch: Batch; tabId: number }) {
 }
 
 function label(r: Result, index: number) {
+  if (r.label) return r.label; // a step of a cross-database run
   // PostgreSQL's "INSERT 0 2" carries a legacy OID (always 0); show "INSERT 2".
   return r.columns ? t().results.resultN(index + 1) : r.command.replace(/^INSERT 0 /, "INSERT ");
 }
@@ -233,6 +234,9 @@ function ResultMeta(props: { result: Result; view: View }) {
             ? t().results.showingAtLeast(formatCount(loaded()), formatCount(props.result.rowCount))
             : t().results.showing(formatCount(loaded()), formatCount(props.result.rowCount))}
         </span>
+      </Show>
+      <Show when={props.result.batches}>
+        {(n) => <span title={t().cross.batchesHint}>{t().cross.batches(n())}</span>}
       </Show>
       <span>{formatDuration(props.result.durationMs)}</span>
     </>
@@ -362,7 +366,9 @@ function ErrorDetails(props: { run: Run; batch: Batch }) {
             title={
               props.batch.errorStatement < 0
                 ? t().results.failedToStart
-                : t().results.failedAt(props.batch.errorStatement + 1)
+                : props.run.cross
+                  ? t().cross.failedAt(props.batch.errorStatement + 1)
+                  : t().results.failedAt(props.batch.errorStatement + 1)
             }
             code={error().code}
           >
@@ -398,7 +404,11 @@ function Running(props: { run: Run }) {
     <div class={styles.center}>
       <div class={styles.running}>
         <Spinner />
-        <span>{t().results.running(props.run.statements.length)}</span>
+        <span>
+          {props.run.cross
+            ? t().cross.running(props.run.statements.length)
+            : t().results.running(props.run.statements.length)}
+        </span>
         <span class={styles.elapsed}>{formatDuration(now() - props.run.startedAt)}</span>
       </div>
     </div>

@@ -6,6 +6,7 @@ import type {
   Catalog,
   Connection,
   ConnectionInput,
+  CrossStep,
   HistoryEntry,
   Knowledge,
   PingResult,
@@ -77,6 +78,9 @@ export const api = {
      */
     run: (id: number, statements: string[], source: string, database: string) =>
       request<Batch>("POST", `/api/tabs/${id}/run`, { statements, source, database }),
+    /** Runs a cross-database script: each step on the connection it names, or locally. */
+    crossRun: (id: number, steps: CrossStep[], source: string) =>
+      request<Batch>("POST", `/api/tabs/${id}/cross-run`, { steps, source }),
     cancel: (id: number) => request<{ cancelled: boolean }>("POST", `/api/tabs/${id}/cancel`),
     /** The plan of one statement, without running it; a refusal or SQL error comes back as `error`. */
     explain: (id: number, sql: string, database: string) =>

@@ -64,6 +64,8 @@ export interface Run {
   selected: number;
   /** Not run from the editor (e.g. COMMIT from the toolbar): nothing to underline there. */
   detached?: boolean;
+  /** A cross-database script: each statement is a step. */
+  cross?: boolean;
 }
 
 const [runs, setRuns] = createSignal<ReadonlyMap<number, Run>>(new Map());
@@ -87,7 +89,11 @@ export function onRunFinished(fn: RunListener) {
   runListeners.push(fn);
 }
 
-export async function run(tabId: number, { statements, source }: Script, detached = false): Promise<Batch | undefined> {
+export async function run(
+  tabId: number,
+  { statements, source, cross }: Script,
+  detached = false,
+): Promise<Batch | undefined> {
   const tab = state.tabs.find((t) => t.id === tabId);
   if (!tab || statements.length === 0 || runOf(tabId)?.status === "running") return;
 
@@ -97,15 +103,18 @@ export async function run(tabId: number, { statements, source }: Script, detache
     statements,
     selected: 0,
     ...(detached && { detached }),
+    ...(cross && { cross: true }),
   };
   setRun(tabId, started);
   try {
-    const batch = await api.tabs.run(
-      tabId,
-      statements.map((s) => s.text),
-      source,
-      tab.database,
-    );
+    const batch = cross
+      ? await api.tabs.crossRun(tabId, cross, source)
+      : await api.tabs.run(
+          tabId,
+          statements.map((s) => s.text),
+          source,
+          tab.database,
+        );
     // Show the error if there is one (it sits after the results), else the last result.
     const selected = batch.error ? batch.results.length : Math.max(0, batch.results.length - 1);
     const finished: Run = { ...started, status: batch.status, batch, selected };

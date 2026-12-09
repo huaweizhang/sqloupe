@@ -101,6 +101,34 @@ To rename a tab, double-click or right-click its name, or select it and press `F
 
 Shortcuts: `⌘↵` runs the statement under the cursor (or the selection, if any), and `⇧⌘↵` runs everything. In the result grid, the arrow keys move between cells, `⌘C` copies a cell, and `↵` or a double-click shows the full value.
 
+## Cross-database queries
+
+A tab can hold a script of steps, each run on a different connection, with the results combined locally. Each step starts with a directive line:
+
+```sql
+-- @conn orders AS o
+SELECT customer_id, amount FROM orders WHERE created_at >= '2024-01-01';
+
+-- @conn crm AS c
+SELECT id, name FROM customers WHERE id IN ({{o.customer_id}});
+
+-- @local
+SELECT c.name, count(*) AS orders, dec_sum(o.amount) AS total
+FROM o JOIN c ON c.id = o.customer_id
+GROUP BY c.name
+ORDER BY total COLLATE decimal DESC;
+```
+
+- `-- @conn <connection> AS <name>` runs the statement below it on that saved connection and names its rows `<name>`. The connection name must match exactly; if two connections share it, you are asked to rename one.
+- `-- @local [AS <name>]` runs in an in-memory SQLite database where the earlier steps' rows are tables.
+- `{{name.column}}` expands to that column's distinct values from an earlier step, separated by commas, ready for `IN (…)`. Canonical numbers from number columns are written as they are; everything else is quoted and escaped for the target database; no values expand to `NULL`. It is a text substitution, so use it only where a value goes.
+- When a step refers to more than 1,000 values, it runs in batches and the rows are combined; the result shows "N batches". Aggregates, `ORDER BY`, `LIMIT` and `DISTINCT` in that step then apply per batch, so do them in a later `@local` step when you need them over everything. Only one reference per step may exceed 1,000 values.
+- Remote steps always run read-only (even when the connection is not marked read-only) and must be a single `SELECT`, `WITH … SELECT`, `TABLE`, `VALUES` or `SHOW`. Local steps must be a single `SELECT`, `WITH … SELECT` or `VALUES`.
+- In the local database, number columns from earlier steps keep their exact text, and comparisons, sorting, `min` and `max` treat them as numbers without losing precision. Arithmetic such as `amount + 1` or `sum(amount)`, however, becomes floating point, so use the exact decimal functions for money: `dec_add(a, b, …)`, `dec_sub(a, b)`, `dec_mul(a, b)`, `dec_div(a, b, scale)`, `dec_round(x, scale)`, `dec_cmp(a, b)` (returns -1, 0 or 1), and the aggregate `dec_sum(x)` (also usable as a window function). Their results are text: sort them with `ORDER BY total COLLATE decimal`, or they sort as strings.
+- Each step reads at most 1,000,000 rows and fails rather than silently truncating; a script has at most 32 steps.
+- `⌘↵` runs from the first step to the step under the cursor, and `⇧⌘↵` runs all of them. Each step gets its own result tab, and an error says which step failed. The whole script is one history entry.
+
+
 ## Data and security
 
 `data.db` (SQLite) lives in the data directory. It holds connection settings, run history (the most recent 10,000 runs), tab contents, AI conversations and knowledge bases, and settings. Connection passwords and the AI API key are encrypted with AES-256-GCM before they go into `data.db`. The encryption key is 32 random bytes, kept where `-key-store` says:
