@@ -171,11 +171,11 @@ func stepError(ctx context.Context, err error) error {
 // --- local steps --------------------------------------------------------------
 
 func runLocalStep(ctx context.Context, local *localDB, st CrossStep, rowLimit int) (Result, [][]*string, error) {
-	query, err := expandRefs(ctx, local, st.SQL, quoteSQLite, 0)
-	if err != nil {
+	if err := checkCrossTemplate(ctx, st.SQL, "sqlite"); err != nil {
 		return Result{}, nil, err
 	}
-	if err := checkCrossQuery(ctx, query[0], "sqlite"); err != nil {
+	query, err := expandChecked(ctx, local, st.SQL, "sqlite", quoteSQLite, 0)
+	if err != nil {
 		return Result{}, nil, err
 	}
 	return local.query(ctx, query[0], rowLimit, st.Alias != "", crossMaxRows)
@@ -188,9 +188,7 @@ func runRemoteStep(ctx context.Context, local *localDB, req CrossRequest, st Cro
 	if err != nil {
 		return Result{}, nil, err
 	}
-	// Placeholders are checked as NULL: the values are literals, quoted for
-	// the server, and must not decide whether the statement is allowed.
-	if err := checkCrossQuery(ctx, refPattern.ReplaceAllString(st.SQL, "NULL"), t.Driver); err != nil {
+	if err := checkCrossTemplate(ctx, st.SQL, t.Driver); err != nil {
 		return Result{}, nil, err
 	}
 	t.ReadOnly = true // whatever the saved connection says
@@ -204,7 +202,7 @@ func runRemoteStep(ctx context.Context, local *localDB, req CrossRequest, st Cro
 	if err != nil {
 		return Result{}, nil, err
 	}
-	queries, err := expandRefs(ctx, local, st.SQL, quote, crossBatchSize)
+	queries, err := expandChecked(ctx, local, st.SQL, t.Driver, quote, crossBatchSize)
 	if err != nil {
 		return Result{}, nil, err
 	}
@@ -250,6 +248,42 @@ func runRemoteStep(ctx context.Context, local *localDB, req CrossRequest, st Cro
 	return res, rows, nil
 }
 
+// checkCrossTemplate checks a step before its {{alias.column}} references
+// are filled in. They are checked as NULL: the values become literals quoted
+// for the server and must not decide whether the statement is allowed. So a
+// reference must stand where a value can, not inside a string, a quoted name
+// or a comment, where a value could end the quoting and add code.
+func checkCrossTemplate(ctx context.Context, sql, driver string) error {
+	if err := checkCrossQuery(ctx, refPattern.ReplaceAllString(sql, "NULL"), driver); err != nil {
+		return err
+	}
+	code := map[int]bool{}
+	scanCode(sql, driver, func(i int) { code[i] = true })
+	for _, m := range refPattern.FindAllStringIndex(sql, -1) {
+		if !code[m[0]] {
+			return &Error{Message: lang.Pick(ctx,
+				fmt.Sprintf("%s 写在了字符串、带引号的名字或注释里；引用会自动加引号，请直接写在值的位置，例如 IN (%s)", sql[m[0]:m[1]], sql[m[0]:m[1]]),
+				fmt.Sprintf("%s is inside a string, a quoted name or a comment; references are quoted for you, so write it where a value goes, e.g. IN (%s)", sql[m[0]:m[1]], sql[m[0]:m[1]]))}
+		}
+	}
+	return nil
+}
+
+// expandChecked fills in the references and makes sure each statement it
+// produces is still a single one, as a second line of defence.
+func expandChecked(ctx context.Context, local *localDB, sql, driver string, quote quoter, batch int) ([]string, error) {
+	queries, err := expandRefs(ctx, local, sql, quote, batch)
+	if err != nil {
+		return nil, err
+	}
+	for _, q := range queries {
+		if extraStatement(q, driver) {
+			return nil, &Error{Message: lang.Pick(ctx, "填入引用的值之后变成了多条语句", "filling in the references made more than one statement")}
+		}
+	}
+	return queries, nil
+}
+
 // checkCrossQuery allows one statement that only reads, the way the early
 // stop decides it: SELECT, WITH, TABLE, VALUES (or SHOW, remotely) with no
 // INSERT, UPDATE, DELETE, MERGE or INTO anywhere. MySQL's executable
@@ -271,7 +305,13 @@ func checkCrossQuery(ctx context.Context, sql, driver string) error {
 	if driver != "sqlite" {
 		allowed = allowed || word == "TABLE" || word == "SHOW"
 	}
-	if !allowed || writeWord.MatchString(rest) {
+	// Write words count only in code: a string may well say "DELETE".
+	code := make([]byte, len(sql))
+	for i := range code {
+		code[i] = ' '
+	}
+	scanCode(sql, driver, func(i int) { code[i] = sql[i] })
+	if !allowed || writeWord.Match(code) {
 		if driver == "sqlite" {
 			return refuse("本地步骤只能是一条 SELECT、WITH … SELECT 或 VALUES 查询",
 				"a local step must be one SELECT, WITH … SELECT or VALUES statement")
@@ -283,10 +323,25 @@ func checkCrossQuery(ctx context.Context, sql, driver string) error {
 }
 
 // extraStatement reports whether sql holds a second statement after a
-// top-level semicolon. Quotes and comments are skipped, with each driver's
-// rules: backslash escapes in MySQL strings, dollar quoting in PostgreSQL.
+// top-level semicolon, or cannot be read to the end.
 func extraStatement(sql, driver string) bool {
-	end := -1
+	end, extra := -1, false
+	ok := scanCode(sql, driver, func(i int) {
+		switch {
+		case sql[i] == ';':
+			end = i
+		case end >= 0 && !isSpace(sql[i]):
+			extra = true
+		}
+	})
+	return extra || !ok
+}
+
+// scanCode calls code for each byte of sql that is outside quotes and
+// comments, with each driver's rules: backslash escapes in MySQL strings,
+// dollar quoting in PostgreSQL, [names] in SQLite. It reports false when a
+// comment or dollar-quoted string does not end.
+func scanCode(sql, driver string, code func(i int)) bool {
 	for i := 0; i < len(sql); i++ {
 		switch ch := sql[i]; {
 		case ch == '\'' || ch == '"' || ch == '`' || (ch == '[' && driver == "sqlite"):
@@ -314,26 +369,21 @@ func extraStatement(sql, driver string) bool {
 		case ch == '/' && strings.HasPrefix(sql[i:], "/*"):
 			j := strings.Index(sql[i+2:], "*/")
 			if j < 0 {
-				return true // unterminated: cannot tell
+				return false
 			}
 			i += 2 + j + 1
-		case ch == '$' && driver == "postgres":
-			if tag := dollarTag.FindString(sql[i:]); tag != "" {
-				j := strings.Index(sql[i+len(tag):], tag)
-				if j < 0 {
-					return true
-				}
-				i += len(tag) + j + len(tag) - 1
+		case ch == '$' && driver == "postgres" && dollarTag.MatchString(sql[i:]):
+			tag := dollarTag.FindString(sql[i:])
+			j := strings.Index(sql[i+len(tag):], tag)
+			if j < 0 {
+				return false
 			}
-		case ch == ';':
-			end = i
+			i += len(tag) + j + len(tag) - 1
 		default:
-			if end >= 0 && !isSpace(ch) {
-				return true
-			}
+			code(i)
 		}
 	}
-	return false
+	return true
 }
 
 var dollarTag = regexp.MustCompile(`^\$([A-Za-z_][A-Za-z0-9_]*)?\$`)

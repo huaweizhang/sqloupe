@@ -516,3 +516,72 @@ func TestDecResultsSortWithCollate(t *testing.T) {
 		t.Errorf("max(... COLLATE decimal) = %v", top)
 	}
 }
+
+// TestReferencesStandWhereValuesGo: a reference inside a string, a quoted
+// name or a comment could let a value end the quoting and add code, so it
+// is refused before anything runs.
+func TestReferencesStandWhereValuesGo(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct {
+		driver, sql string
+		ok          bool
+	}{
+		{"postgres", "SELECT * FROM t WHERE id IN ({{a.id}})", true},
+		{"postgres", "SELECT $1, {{a.id}}", true},
+		{"mysql", "SELECT * FROM t WHERE name = '{{a.s}}'", false},
+		{"mysql", `SELECT * FROM t WHERE name = "{{a.s}}"`, false},
+		{"mysql", "SELECT `{{a.s}}` FROM t", false},
+		{"mysql", "SELECT 'it\\'s {{a.s}}'", false},
+		{"mysql", "SELECT 1 # {{a.s}}", false},
+		{"postgres", "SELECT 1 -- {{a.s}}", false},
+		{"postgres", "SELECT /* {{a.s}} */ 1", false},
+		{"postgres", "SELECT $q${{a.s}}$q$", false},
+		{"sqlite", "SELECT [{{a.s}}] FROM t", false},
+		{"sqlite", "SELECT * FROM t WHERE x IN ({{a.s}})", true},
+	} {
+		err := checkCrossTemplate(ctx, c.sql, c.driver)
+		if (err == nil) != c.ok {
+			t.Errorf("%s %q: err = %v, want ok = %v", c.driver, c.sql, err, c.ok)
+		}
+	}
+}
+
+// TestCrossValuesAreData: values with semicolons, quotes, comment markers
+// and write words go through as data, in a local step too.
+func TestCrossValuesAreData(t *testing.T) {
+	b, err := (&Session{}).RunCross(context.Background(), CrossRequest{
+		Steps: []CrossStep{
+			{Alias: "w", SQL: `VALUES ('Into the Wild'), ('x''; DELETE FROM w; --'), ('/* a */'), ('}}{{')`},
+			{SQL: "SELECT count(*) FROM w WHERE column1 IN ({{w.column1}})"},
+			{SQL: "SELECT '{{w.column1}}'"},
+		},
+		RowLimit: 100,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b.Results) < 2 || *b.Results[1].Rows[0][0] != "4" {
+		t.Fatalf("results = %+v, error = %+v", b.Results, b.Error)
+	}
+	if b.Status != StatusError || b.ErrorStatement != 2 {
+		t.Fatalf("a quoted reference ran: %+v", b)
+	}
+}
+
+// TestExpandCheckedRefusesExtraStatements is the second line of defence:
+// should a value ever end up outside its quotes, a second statement is
+// refused rather than run.
+func TestExpandCheckedRefusesExtraStatements(t *testing.T) {
+	l := newLocal(t)
+	ctx := context.Background()
+	if err := l.load(ctx, "w", cols("s"), rowsOf([]any{"x"})); err != nil {
+		t.Fatal(err)
+	}
+	broken := func(v string) string { return v + "; SELECT 2" } // a quoter that does not quote
+	if _, err := expandChecked(ctx, l, "SELECT {{w.s}}", "postgres", broken, 0); err == nil {
+		t.Fatal("expanded into two statements without an error")
+	}
+	if q, err := expandChecked(ctx, l, "SELECT {{w.s}}", "postgres", quoteSQLite, 0); err != nil || q[0] != "SELECT 'x'" {
+		t.Fatalf("expandChecked = %q, %v", q, err)
+	}
+}
