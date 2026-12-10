@@ -63,6 +63,9 @@ type Result struct {
 	// Batches is how many statements a cross-database step was split into,
 	// when more than one.
 	Batches int `json:"batches,omitempty"`
+	// Rereads is set when the rows beyond those shown were not kept: reading
+	// them runs the statement again.
+	Rereads bool `json:"rereads,omitempty"`
 }
 
 // Error is a database error with whatever detail the server provided.

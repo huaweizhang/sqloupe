@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"sqloupe/internal/lang"
@@ -74,14 +73,10 @@ func (s *Session) RunCross(ctx context.Context, req CrossRequest) (Batch, error)
 
 	start := time.Now()
 	b := Batch{Status: StatusOK, Results: []Result{}, ErrorStatement: -1}
-	kept, step, err := runCross(ctx, req, &b)
-	if kept != nil {
-		// The full rows of each step stay for paging and copying, until the
-		// next run or the tab closes; the results so far even after an error.
-		kept.id = crossRunIDs.Add(1)
-		b.CrossID = kept.id
-		s.keepCross(kept)
-	}
+	k, step, err := runCross(ctx, req, &b)
+	// The rows of each step stay for paging and copying until the next run
+	// or the tab closes, the steps so far even after an error.
+	s.keepIfTruncated(k, &b)
 	if err != nil {
 		if ctx.Err() != nil {
 			err = context.Cause(ctx)
@@ -135,21 +130,9 @@ func validateCross(ctx context.Context, steps []CrossStep) (int, error) {
 	return -1, nil
 }
 
-// crossRunIDs numbers runs, so that a page asked for after another run is
-// refused instead of coming from the wrong rows.
-var crossRunIDs atomic.Int64
-
-// crossKept is what stays of a run: its local database, where each step's
-// rows are a table, by result index.
-type crossKept struct {
-	id     int64
-	local  *localDB
-	tables []string
-}
-
-// runCross runs the steps into b. The returned crossKept, nil when nothing
-// ran, holds the rows of the steps that did.
-func runCross(ctx context.Context, req CrossRequest, b *Batch) (*crossKept, int, error) {
+// runCross runs the steps into b. The returned kept, nil when nothing ran,
+// holds the rows of the steps that did.
+func runCross(ctx context.Context, req CrossRequest, b *Batch) (*kept, int, error) {
 	if step, err := validateCross(ctx, req.Steps); err != nil {
 		return nil, step, err
 	}
@@ -157,7 +140,7 @@ func runCross(ctx context.Context, req CrossRequest, b *Batch) (*crossKept, int,
 	if err != nil {
 		return nil, -1, err
 	}
-	kept := &crossKept{local: local}
+	k := &kept{local: local}
 
 	for i, st := range req.Steps {
 		var res Result
@@ -171,7 +154,7 @@ func runCross(ctx context.Context, req CrossRequest, b *Batch) (*crossKept, int,
 			err = context.Cause(ctx)
 		}
 		if err != nil {
-			return kept, i, stepError(ctx, err)
+			return k, i, stepError(ctx, err)
 		}
 		// Every step's rows become a table: named ones for later steps, the
 		// others (#1, #2: not a name a step can take) only for paging.
@@ -180,9 +163,9 @@ func runCross(ctx context.Context, req CrossRequest, b *Batch) (*crossKept, int,
 			table = fmt.Sprintf("#%d", i+1)
 		}
 		if err := local.load(ctx, table, res.Columns, rows); err != nil {
-			return kept, i, err
+			return k, i, err
 		}
-		kept.tables = append(kept.tables, table)
+		k.results = append(k.results, keptResult{rowCount: res.RowCount, columns: len(res.Columns), table: table})
 		res.Statement = i
 		res.Label = st.Alias
 		if st.Connection != "" {
@@ -195,36 +178,7 @@ func runCross(ctx context.Context, req CrossRequest, b *Batch) (*crossKept, int,
 		}
 		b.Results = append(b.Results, res)
 	}
-	return kept, -1, nil
-}
-
-// ErrCrossGone is returned for rows of a cross-database run that is no
-// longer kept: another run replaced it, or the tab was closed.
-var ErrCrossGone = errors.New("cross-database rows are gone")
-
-// CrossRows returns rows of step (a result index) of the tab's last
-// cross-database run, which must be run: from offset, at most limit of them
-// (0 = all), in the order the step returned them.
-func (s *Session) CrossRows(ctx context.Context, run int64, step, offset, limit int) ([][]*string, error) {
-	s.crossMu.Lock()
-	defer s.crossMu.Unlock()
-	k := s.cross
-	if k == nil || k.id != run || step < 0 || step >= len(k.tables) {
-		return nil, ErrCrossGone
-	}
-	return k.local.rows(ctx, k.tables[step], offset, limit)
-}
-
-// keepCross replaces the kept rows of the last cross-database run; nil
-// drops them.
-func (s *Session) keepCross(k *crossKept) {
-	s.crossMu.Lock()
-	old := s.cross
-	s.cross = k
-	s.crossMu.Unlock()
-	if old != nil {
-		old.local.close()
-	}
+	return k, -1, nil
 }
 
 func stepError(ctx context.Context, err error) error {

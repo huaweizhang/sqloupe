@@ -51,6 +51,8 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	var validation *store.ValidationError
 	var bad badRequest
+	var refused *engine.RefusedError
+	var dbErr *engine.Error
 	switch {
 	case errors.As(err, &validation):
 		msg := validation.Msg
@@ -64,8 +66,13 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, http.StatusNotFound, "not found")
 	case errors.Is(err, engine.ErrBusy):
 		writeError(w, http.StatusConflict, err.Error())
-	case errors.Is(err, engine.ErrCrossGone):
-		writeError(w, http.StatusGone, lang.Pick(r.Context(), "这次跨库查询的结果已经不在了（标签页又执行过别的语句），请重新执行", "These cross-database results are gone (the tab has run something else since); run the script again"))
+	case errors.Is(err, engine.ErrRowsGone):
+		writeError(w, http.StatusGone, lang.Pick(r.Context(), "这次执行的结果已经不在了（标签页又执行过别的语句），请重新执行", "These results are gone (the tab has run something else since); run the query again"))
+	case errors.As(err, &refused):
+		writeError(w, http.StatusConflict, refused.Msg)
+	case errors.As(err, &dbErr):
+		// A query run again for more rows failed in the database.
+		writeError(w, http.StatusUnprocessableEntity, dbErr.Message)
 	default:
 		s.log.Error("request failed", "method", r.Method, "path", r.URL.Path, "err", err)
 		writeError(w, http.StatusInternalServerError, "internal error")

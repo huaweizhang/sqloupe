@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strconv"
 	"time"
 
 	"sqloupe/internal/engine"
@@ -77,32 +76,6 @@ func (s *Server) crossRunTab(w http.ResponseWriter, r *http.Request) {
 
 	s.record(ctx, conn, historyText(req.Source, nil), batch, started)
 	writeJSON(w, http.StatusOK, batch)
-}
-
-// crossRows returns rows of a step of the tab's last cross-database run:
-// ?run=<crossId>&step=<result index>&offset=<n>&limit=<n, 0 = all>.
-func (s *Server) crossRows(w http.ResponseWriter, r *http.Request) {
-	tabID, err := pathID(r)
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	q := r.URL.Query()
-	var n [4]int64
-	for i, name := range []string{"run", "step", "offset", "limit"} {
-		v, err := strconv.ParseInt(q.Get(name), 10, 64)
-		if err != nil || v < 0 {
-			s.fail(w, r, badRequest{fmt.Errorf("bad %s: %q", name, q.Get(name))})
-			return
-		}
-		n[i] = v
-	}
-	rows, err := s.engine.Session(tabID).CrossRows(r.Context(), n[0], int(n[1]), int(n[2]), int(n[3]))
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"rows": rows})
 }
 
 // connectionNamed finds a saved connection by its exact name. Names are not

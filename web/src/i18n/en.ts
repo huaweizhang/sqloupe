@@ -135,10 +135,15 @@ export const en: Messages = {
     status: { ok: "Done", error: "Error", cancelled: "Cancelled", timeout: "Timed out" },
     resultN: (n) => `Result ${n}`,
     rows: (n) => plural(n, "row", "rows"),
-    truncatedTitle: "The row limit can be changed in Settings",
+    truncatedTitle: "Load more, or change the row limit in Settings",
     showing: (shown, total) => `Showing first ${shown} · ${plural(total, "row", "rows")} in total`,
     showingAtLeast: (shown, total) => `Showing first ${shown} · at least ${plural(total, "row", "rows")}`,
-    stoppedTitle: "Reading stopped past the row limit, so the total was not counted. The limit is in Settings",
+    loadMore: (n) => `Load next ${n}`,
+    rereadHint:
+      "The rows beyond the limit were not read: loading more or copying runs the query again, and the data may have changed",
+    firstRows: (n) => `the first ${n} rows (the result has over a million; the rest were not copied)`,
+    stoppedTitle:
+      "Reading stopped past the row limit, so the total was not counted. Load more (this runs the query again), or change the limit in Settings",
     sortHint: "Click to sort (ascending, descending, off); only the loaded rows are sorted",
     filterPlaceholder: "Filter",
     filterLoadedOnly: "The result was cut off: only the loaded rows are filtered",
@@ -148,7 +153,7 @@ export const en: Messages = {
       `Attach this result's columns, row count and first ${rows} rows to your next message to the AI`,
     copiedRows: (what) => `Copied ${what}`,
     copiedAll: (n, truncated) =>
-      `Copied ${plural(n, "result", "results")}${truncated ? "; truncated results include only the loaded rows" : ""}`,
+      `Copied ${plural(n, "result", "results")}${truncated ? "; results over a million rows include only the first million" : ""}`,
     copyMenu: "Copy results",
     current: "This result",
     copyJson: "Copy as JSON",
@@ -158,9 +163,6 @@ export const en: Messages = {
     all: (n) => `All results (${n})`,
     allHint: "With each statement's SQL",
     copyAllJson: "Copy all as JSON",
-    loadedOf: (loaded, total) => `first ${loaded} of ${plural(total, "row", "rows")} (the rest were not loaded)`,
-    loadedOfAtLeast: (loaded, total) =>
-      `first ${loaded} of at least ${plural(total, "row", "rows")} (the rest were not read)`,
     affected: (n) => `${plural(n, "row", "rows")} affected · `,
     cancelledTitle: "Query cancelled",
     cancelledBody: (done, duration) => `${plural(done, "result", "results")} finished in ${duration}`,
@@ -182,7 +184,6 @@ export const en: Messages = {
     running: (steps: number) => `Running ${plural(steps, "step", "steps")}…`,
     failedAt: (n: number) => `Step ${n} failed`,
     batches: (n: number) => `${n} batches`,
-    loadMore: (n) => `Load next ${n}`,
     batchesHint:
       "Too many values to use at once, so the step ran in batches and the rows were combined; aggregates, ORDER BY, LIMIT and DISTINCT apply per batch",
     problem: (p) => {

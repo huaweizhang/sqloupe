@@ -4,10 +4,10 @@ import type {
   AIMessage,
   Batch,
   Catalog,
-  Cell,
   Connection,
   ConnectionInput,
   CrossStep,
+  Page,
   HistoryEntry,
   Knowledge,
   PingResult,
@@ -82,12 +82,9 @@ export const api = {
     /** Runs a cross-database script: each step on the connection it names, or locally. */
     crossRun: (id: number, steps: CrossStep[], source: string) =>
       request<Batch>("POST", `/api/tabs/${id}/cross-run`, { steps, source }),
-    /** Rows of a step of the tab's last cross-database run, from `offset`; `limit` 0 = all. */
-    crossRows: (id: number, run: number, step: number, offset: number, limit: number) =>
-      request<{ rows: Cell[][] }>(
-        "GET",
-        `/api/tabs/${id}/cross-rows?run=${run}&step=${step}&offset=${offset}&limit=${limit}`,
-      ),
+    /** More rows of a result of the tab's last run, from `offset`; `limit` 0 = all. */
+    rows: (id: number, run: number, result: number, offset: number, limit: number) =>
+      request<Page>("GET", `/api/tabs/${id}/rows?run=${run}&result=${result}&offset=${offset}&limit=${limit}`),
     cancel: (id: number) => request<{ cancelled: boolean }>("POST", `/api/tabs/${id}/cancel`),
     /** The plan of one statement, without running it; a refusal or SQL error comes back as `error`. */
     explain: (id: number, sql: string, database: string) =>

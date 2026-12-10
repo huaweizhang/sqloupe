@@ -55,9 +55,9 @@ type Batch struct {
 	// Transaction is the session's state once the batch is over, whatever
 	// the outcome: an error or a lost connection can end a transaction too.
 	Transaction TxState `json:"transaction,omitempty"`
-	// CrossID identifies a cross-database run whose full rows are kept in
-	// the session, to page through with Session.CrossRows.
-	CrossID int64 `json:"crossId,omitempty"`
+	// RunID is set when a result has more rows than it shows: they can be
+	// read with Session.Rows until the tab runs something else.
+	RunID int64 `json:"runId,omitempty"`
 }
 
 // RowCount is the total number of rows returned across all result sets.
@@ -93,8 +93,8 @@ type Session struct {
 	// the driver's own may only be read by the goroutine running statements.
 	tx TxState
 
-	crossMu sync.Mutex // guards cross, and is held while its rows are read
-	cross   *crossKept // the last cross-database run's rows, if any
+	keptMu sync.Mutex // guards kept, and is held while its kept rows are read
+	kept   *kept      // what the last run left to read more rows from
 }
 
 // Run executes req, reusing the session's connection when it still points at
@@ -105,7 +105,6 @@ func (s *Session) Run(ctx context.Context, req Request) (Batch, error) {
 		return Batch{}, ErrBusy
 	}
 	defer s.running.Unlock()
-	s.keepCross(nil) // the tab now shows this batch, not the cross-database run
 
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -126,12 +125,31 @@ func (s *Session) Run(ctx context.Context, req Request) (Batch, error) {
 			err = databaseError(ctx, req.Database, useErr)
 		}
 	}
+	k := &kept{conn: c}
 	if err == nil {
 		for i, stmt := range req.Statements {
 			stopEarly := c.stopsEarly(stmt)
-			results, execErr := c.exec(ctx, stmt, req.RowLimit, stopEarly)
+			// A statement read to the end anyway keeps its rows (up to
+			// keepMaxRows) for reading more later; one that stops early can
+			// run again instead. Either way the batch shows RowLimit rows.
+			limit := req.RowLimit
+			if !stopEarly {
+				limit = max(limit, keepMaxRows)
+			}
+			results, execErr := c.exec(ctx, stmt, limit, stopEarly)
 			for j := range results {
-				results[j].Statement = i
+				r := &results[j]
+				r.Statement = i
+				kr := keptResult{
+					rowCount: r.RowCount, atLeast: r.RowCountAtLeast, columns: len(r.Columns),
+					rows: r.Rows, sql: stmt, again: stopEarly,
+				}
+				k.results = append(k.results, kr)
+				if len(r.Rows) > req.RowLimit {
+					r.Rows = r.Rows[:req.RowLimit]
+				}
+				r.Truncated = r.RowCountAtLeast || r.RowCount > int64(len(r.Rows))
+				r.Rereads = r.Truncated && kr.again && !kr.complete()
 			}
 			b.Results = append(b.Results, results...)
 			// A cancelled statement may still "succeed" (MySQL's SLEEP returns 1
@@ -153,6 +171,7 @@ func (s *Session) Run(ctx context.Context, req Request) (Batch, error) {
 		b.Error = asError(err)
 	}
 	b.Transaction = s.saveTxState()
+	s.keepIfTruncated(k, &b)
 	b.DurationMs = millis(time.Since(start))
 	return b, nil
 }
@@ -205,7 +224,7 @@ func (s *Session) reset(final bool) {
 		c.close()
 	}
 	if final {
-		s.keepCross(nil)
+		s.keep(nil)
 	}
 }
 

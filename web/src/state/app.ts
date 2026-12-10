@@ -1,7 +1,7 @@
 import { createSignal } from "solid-js";
 import { createStore, produce } from "solid-js/store";
 import { api } from "../api/client";
-import type { Batch, BatchStatus, Cell, Connection, ConnectionInput, Settings, Tab, TxState } from "../api/types";
+import type { Batch, BatchStatus, Connection, ConnectionInput, Page, Settings, Tab, TxState } from "../api/types";
 import { applyLanguage, t } from "../i18n";
 import { sameSql, splitSql, type Script, type Statement } from "../lib/split-sql";
 import { forgetCatalog, refreshCatalog } from "./catalog";
@@ -82,17 +82,23 @@ function setRun(tabId: number, run: Run | undefined) {
 }
 
 /**
- * Adds rows to a result of a cross-database run, fetched after it finished.
- * Rows for a run the tab has since replaced are dropped.
+ * Puts rows read after a run into a result: they replace its rows from
+ * `page.from` on. A page for a run the tab has since replaced is dropped.
  */
-export function appendRows(tabId: number, crossId: number, index: number, rows: Cell[][]) {
+export function applyPage(tabId: number, runId: number, index: number, page: Page) {
   const current = runOf(tabId);
   const batch = current?.batch;
-  if (!current || batch?.crossId !== crossId || !batch.results[index]) return;
+  if (!current || batch?.runId !== runId || !batch.results[index]) return;
   const result = batch.results[index];
-  const all = [...(result.rows ?? []), ...rows];
+  const rows = [...(result.rows ?? []).slice(0, page.from), ...page.rows];
   const results = batch.results.slice();
-  results[index] = { ...result, rows: all, truncated: all.length < result.rowCount };
+  results[index] = {
+    ...result,
+    rows,
+    rowCount: page.rowCount,
+    rowCountAtLeast: page.rowCountAtLeast,
+    truncated: Boolean(page.rowCountAtLeast) || rows.length < page.rowCount,
+  };
   setRun(tabId, { ...current, batch: { ...batch, results } });
 }
 

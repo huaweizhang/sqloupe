@@ -601,7 +601,7 @@ func TestCrossUsesAllRowsAndPages(t *testing.T) {
 		},
 		RowLimit: 3,
 	})
-	if err != nil || b.Status != StatusOK || b.CrossID == 0 {
+	if err != nil || b.Status != StatusOK || b.RunID == 0 {
 		t.Fatalf("RunCross = %+v, %v", b, err)
 	}
 	if r := b.Results[1]; r.RowCount != 2500 || len(r.Rows) != 3 || !r.Truncated {
@@ -611,28 +611,30 @@ func TestCrossUsesAllRowsAndPages(t *testing.T) {
 		t.Errorf("summary over all rows = %s", got)
 	}
 
-	page, err := s.CrossRows(ctx, b.CrossID, 1, 3, 2)
-	if err != nil || len(page) != 2 || *page[0][0] != "4" || *page[0][1] != "2497.25" || *page[1][0] != "5" {
-		t.Fatalf("page = %v, %v", page, err)
+	page, err := s.Rows(ctx, b.RunID, 1, 3, 2, 0)
+	if err != nil || page.From != 3 || page.RowCount != 2500 || len(page.Rows) != 2 || *page.Rows[0][0] != "4" || *page.Rows[0][1] != "2497.25" || *page.Rows[1][0] != "5" {
+		t.Fatalf("page = %+v, %v", page, err)
 	}
-	all, err := s.CrossRows(ctx, b.CrossID, 0, 0, 0)
-	if err != nil || len(all) != 2500 || *all[2499][1] != "2500.25" {
-		t.Fatalf("all = %d rows, %v", len(all), err)
+	all, err := s.Rows(ctx, b.RunID, 0, 0, 0, 0)
+	if err != nil || len(all.Rows) != 2500 || *all.Rows[2499][1] != "2500.25" {
+		t.Fatalf("all = %d rows, %v", len(all.Rows), err)
 	}
-	if _, err := s.CrossRows(ctx, b.CrossID, 3, 0, 0); !errors.Is(err, ErrCrossGone) {
-		t.Errorf("step out of range: %v", err)
+	if _, err := s.Rows(ctx, b.RunID, 3, 0, 0, 0); !errors.Is(err, ErrRowsGone) {
+		t.Errorf("result out of range: %v", err)
 	}
 
+	// A run whose results all fit keeps nothing, and drops the last one's.
 	next, _ := s.RunCross(ctx, CrossRequest{Steps: []CrossStep{{SQL: "SELECT 1"}}, RowLimit: 3})
-	if _, err := s.CrossRows(ctx, b.CrossID, 0, 0, 0); !errors.Is(err, ErrCrossGone) {
+	if next.RunID != 0 {
+		t.Errorf("RunID = %d for a run that shows every row", next.RunID)
+	}
+	if _, err := s.Rows(ctx, b.RunID, 0, 0, 0, 0); !errors.Is(err, ErrRowsGone) {
 		t.Errorf("rows of a replaced run: %v", err)
 	}
-	if rows, err := s.CrossRows(ctx, next.CrossID, 0, 0, 0); err != nil || len(rows) != 1 {
-		t.Errorf("rows of the new run = %v, %v", rows, err)
-	}
+	again, _ := s.RunCross(ctx, CrossRequest{Steps: []CrossStep{{SQL: "VALUES (1), (2), (3), (4)"}}, RowLimit: 3})
 	s.reset(true)
-	if _, err := s.CrossRows(ctx, next.CrossID, 0, 0, 0); !errors.Is(err, ErrCrossGone) {
-		t.Errorf("rows after the tab closed: %v", err)
+	if _, err := s.Rows(ctx, again.RunID, 0, 0, 0, 0); again.RunID == 0 || !errors.Is(err, ErrRowsGone) {
+		t.Errorf("rows after the tab closed: %d %v", again.RunID, err)
 	}
 }
 

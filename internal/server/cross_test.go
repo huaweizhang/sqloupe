@@ -55,30 +55,30 @@ func TestCrossRun(t *testing.T) {
 	}
 }
 
-func TestCrossRows(t *testing.T) {
+func TestTabRows(t *testing.T) {
 	h := newTestServer(t)
 	call(h, "POST", "/api/connections", `{"name":"down","driver":"postgres","host":"127.0.0.1","port":1,"username":"u","password":null,"database":"","tls":"disable","color":"","readOnly":false}`)
 	call(h, "POST", "/api/tabs", `{"title":"q","connectionId":1}`)
 	body, _ := json.Marshal(map[string]any{
-		"steps":  []engine.CrossStep{{SQL: "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 30) SELECT i FROM n"}},
+		"steps":  []engine.CrossStep{{SQL: "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000) SELECT i FROM n"}},
 		"source": "-- @local\nselect …",
 	})
 	var b engine.Batch
 	json.NewDecoder(call(h, "POST", "/api/tabs/1/cross-run", string(body)).Body).Decode(&b)
-	if b.CrossID == 0 {
-		t.Fatalf("no crossId: %+v", b)
+	if b.RunID == 0 {
+		t.Fatalf("no runId: %+v", b)
 	}
 
-	rec := call(h, "GET", fmt.Sprintf("/api/tabs/1/cross-rows?run=%d&step=0&offset=10&limit=5", b.CrossID), "")
-	var page struct{ Rows [][]*string }
+	rec := call(h, "GET", fmt.Sprintf("/api/tabs/1/rows?run=%d&result=0&offset=10&limit=5", b.RunID), "")
+	var page engine.Page
 	json.NewDecoder(rec.Body).Decode(&page)
-	if rec.Code != 200 || len(page.Rows) != 5 || *page.Rows[0][0] != "11" {
-		t.Errorf("page: %d %v", rec.Code, page.Rows)
+	if rec.Code != 200 || page.From != 10 || page.RowCount != 3000 || len(page.Rows) != 5 || *page.Rows[0][0] != "11" {
+		t.Errorf("page: %d %+v", rec.Code, page)
 	}
-	if rec := call(h, "GET", fmt.Sprintf("/api/tabs/1/cross-rows?run=%d&step=0&offset=0&limit=0", b.CrossID+1), ""); rec.Code != 410 {
+	if rec := call(h, "GET", fmt.Sprintf("/api/tabs/1/rows?run=%d&result=0&offset=0&limit=0", b.RunID+1), ""); rec.Code != 410 {
 		t.Errorf("another run's rows: %d %s", rec.Code, rec.Body)
 	}
-	if rec := call(h, "GET", "/api/tabs/1/cross-rows?run=x&step=0&offset=0&limit=0", ""); rec.Code != 400 {
+	if rec := call(h, "GET", "/api/tabs/1/rows?run=x&result=0&offset=0&limit=0", ""); rec.Code != 400 {
 		t.Errorf("bad run: %d", rec.Code)
 	}
 }

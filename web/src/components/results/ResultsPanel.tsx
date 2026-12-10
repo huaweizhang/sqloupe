@@ -14,7 +14,7 @@ import { attachResult } from "../../state/ai";
 import { downloadText, resultsToJSON, toDelimited, toJSON } from "../../lib/export";
 import { formatCount, formatDuration } from "../../lib/format";
 import { api } from "../../api/client";
-import { appendRows, runOf, selectResult, state, type Run } from "../../state/app";
+import { applyPage, runOf, selectResult, state, type Run } from "../../state/app";
 import { reportError, toast } from "../../state/toast";
 import { Spinner } from "../ui/Button";
 import { Menu, MenuGroup, MenuItem } from "../ui/Menu";
@@ -138,7 +138,7 @@ function Outcome(props: { run: Run; batch: Batch; tabId: number }) {
 
         <div class={styles.meta}>
           <Show when={result()}>{(r) => <ResultMeta result={r()} view={view} />}</Show>
-          <Show when={pageable(props.run, props.batch, props.run.selected)}>
+          <Show when={pageable(props.batch, props.run.selected)}>
             <LoadMore tabId={props.tabId} batch={props.batch} index={props.run.selected} />
           </Show>
           <Show when={showsError()}>
@@ -255,25 +255,29 @@ function ResultMeta(props: { result: Result; view: View }) {
 }
 
 /**
- * Whether more rows of a result can be fetched: a step of a cross-database
- * run keeps all its rows on the server, though only the first are sent.
+ * Whether more rows of a result can be read: the server keeps them, or runs
+ * the statement again for them.
  */
-function pageable(run: Run, batch: Batch, index: number) {
+function pageable(batch: Batch, index: number) {
   const r = batch.results[index];
-  return Boolean(run.cross && batch.crossId && r?.columns && r.truncated && !r.rowCountAtLeast);
+  return Boolean(batch.runId && r?.columns && r.truncated);
 }
 
 function LoadMore(props: { tabId: number; batch: Batch; index: number }) {
   const [loading, setLoading] = createSignal(false);
   const result = () => props.batch.results[props.index];
-  const next = () => Math.min(state.settings.rowLimit, result().rowCount - (result().rows?.length ?? 0));
+  const loaded = () => result().rows?.length ?? 0;
+  const next = () =>
+    result().rowCountAtLeast
+      ? state.settings.rowLimit
+      : Math.min(state.settings.rowLimit, result().rowCount - loaded());
   const load = async () => {
-    const { crossId } = props.batch;
+    const { runId } = props.batch;
     const index = props.index;
     setLoading(true);
     try {
-      const { rows } = await api.tabs.crossRows(props.tabId, crossId!, index, result().rows?.length ?? 0, next());
-      appendRows(props.tabId, crossId!, index, rows);
+      const page = await api.tabs.rows(props.tabId, runId!, index, loaded(), next());
+      applyPage(props.tabId, runId!, index, page);
     } catch (e) {
       reportError(e);
     } finally {
@@ -281,8 +285,14 @@ function LoadMore(props: { tabId: number; batch: Batch; index: number }) {
     }
   };
   return (
-    <button type="button" class={styles.loadMore} disabled={loading()} onClick={load}>
-      {loading() ? <Spinner /> : t().cross.loadMore(formatCount(next()))}
+    <button
+      type="button"
+      class={styles.loadMore}
+      disabled={loading()}
+      title={result().rereads ? t().results.rereadHint : undefined}
+      onClick={load}
+    >
+      {loading() ? <Spinner /> : t().results.loadMore(formatCount(next()))}
     </button>
   );
 }
@@ -291,13 +301,14 @@ function CopyMenu(props: { tabId: number; run: Run; batch: Batch; result: Result
   const tables = () => props.batch.results.map((r, index) => ({ r, index })).filter(({ r }) => r.columns);
   const current = () => (props.result?.columns ? props.result : undefined);
 
-  // All rows of a result: fetched when only some were sent and the server
-  // still has the rest (a cross-database step), else the loaded ones.
+  // All rows of a result: read from the server when only some were sent
+  // (kept there, or by running the statement again), else the loaded ones.
+  // `complete` is false past the server's limit (a million rows).
   const fullRows = async (index: number): Promise<{ rows: Cell[][]; complete: boolean }> => {
     const r = props.batch.results[index];
-    if (!pageable(props.run, props.batch, index)) return { rows: r.rows ?? [], complete: !r.truncated };
-    const { rows } = await api.tabs.crossRows(props.tabId, props.batch.crossId!, index, 0, 0);
-    return { rows, complete: true };
+    if (!pageable(props.batch, index)) return { rows: r.rows ?? [], complete: !r.truncated };
+    const page = await api.tabs.rows(props.tabId, props.batch.runId!, index, 0, 0);
+    return { rows: page.rows, complete: !page.rowCountAtLeast && page.rows.length >= page.rowCount };
   };
 
   // The text may still be on its way: ClipboardItem takes a promise, so the
@@ -323,7 +334,10 @@ function CopyMenu(props: { tabId: number; run: Run; batch: Batch; result: Result
     let what = "";
     const text = fullRows(props.run.selected).then(({ rows, complete }) => {
       const view = props.view.apply(rows);
-      what = props.view.filtered() || complete ? t().results.rows(formatCount(view.length)) : describeRows(r);
+      what =
+        props.view.filtered() || complete
+          ? t().results.rows(formatCount(view.length))
+          : t().results.firstRows(formatCount(view.length));
       return format === "json" ? toJSON(r.columns!, view) : toDelimited(r.columns!, view, "\t");
     });
     copy(text, () => t().results.copiedRows(what));
@@ -347,7 +361,10 @@ function CopyMenu(props: { tabId: number; run: Run; batch: Batch; result: Result
   const copyAll = () => {
     const sets = tables();
     let truncated = false;
-    const text = Promise.all(sets.map(({ index }) => fullRows(index))).then((full) => {
+    // One after another: reading a result again holds the tab's session.
+    const text = (async () => {
+      const full: { rows: Cell[][]; complete: boolean }[] = [];
+      for (const { index } of sets) full.push(await fullRows(index));
       truncated = full.some((f) => !f.complete);
       return resultsToJSON(
         sets.map(({ r }, i) => ({
@@ -356,7 +373,7 @@ function CopyMenu(props: { tabId: number; run: Run; batch: Batch; result: Result
           rows: full[i].rows,
         })),
       );
-    });
+    })();
     copy(text, () => t().results.copiedAll(sets.length, truncated));
   };
 
@@ -391,14 +408,6 @@ function CopyMenu(props: { tabId: number; run: Run; batch: Batch; result: Result
       </div>
     </Show>
   );
-}
-
-function describeRows(r: Result) {
-  const loaded = r.rows?.length ?? 0;
-  if (!r.truncated) return t().results.rows(formatCount(loaded));
-  return r.rowCountAtLeast
-    ? t().results.loadedOfAtLeast(formatCount(loaded), formatCount(r.rowCount))
-    : t().results.loadedOf(formatCount(loaded), formatCount(r.rowCount));
 }
 
 function CommandSummary(props: { result: Result }) {

@@ -110,6 +110,8 @@ export interface Result {
   label?: string;
   /** How many statements a cross-database step was split into, when more than one. */
   batches?: number;
+  /** The rows beyond those shown were not kept: reading them runs the statement again. */
+  rereads?: boolean;
 }
 
 /** One step of a cross-database script: on a saved connection by name, or local ("" ). */
@@ -144,8 +146,16 @@ export interface Batch {
   durationMs: number;
   /** The session's transaction once the batch is over; absent = none. */
   transaction?: TxState;
-  /** A cross-database run whose full rows the server keeps: page them with api.tabs.crossRows. */
-  crossId?: number;
+  /** Set when a result has more rows than it shows: read them with api.tabs.rows. */
+  runId?: number;
+}
+
+/** Rows read after a run: they replace the result's rows from `from` on. */
+export interface Page {
+  rows: Cell[][];
+  from: number;
+  rowCount: number;
+  rowCountAtLeast?: boolean;
 }
 
 /** A recorded run: internal/store/history.go */
