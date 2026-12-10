@@ -55,6 +55,9 @@ type Batch struct {
 	// Transaction is the session's state once the batch is over, whatever
 	// the outcome: an error or a lost connection can end a transaction too.
 	Transaction TxState `json:"transaction,omitempty"`
+	// CrossID identifies a cross-database run whose full rows are kept in
+	// the session, to page through with Session.CrossRows.
+	CrossID int64 `json:"crossId,omitempty"`
 }
 
 // RowCount is the total number of rows returned across all result sets.
@@ -89,6 +92,9 @@ type Session struct {
 	// tx is the transaction state after the last batch, kept here because
 	// the driver's own may only be read by the goroutine running statements.
 	tx TxState
+
+	crossMu sync.Mutex // guards cross, and is held while its rows are read
+	cross   *crossKept // the last cross-database run's rows, if any
 }
 
 // Run executes req, reusing the session's connection when it still points at
@@ -99,6 +105,7 @@ func (s *Session) Run(ctx context.Context, req Request) (Batch, error) {
 		return Batch{}, ErrBusy
 	}
 	defer s.running.Unlock()
+	s.keepCross(nil) // the tab now shows this batch, not the cross-database run
 
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -196,6 +203,9 @@ func (s *Session) reset(final bool) {
 
 	if c != nil {
 		c.close()
+	}
+	if final {
+		s.keepCross(nil)
 	}
 }
 

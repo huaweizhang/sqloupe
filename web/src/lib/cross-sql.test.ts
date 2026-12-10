@@ -63,6 +63,19 @@ describe("parseCross", () => {
     expect(first.script.cross).toHaveLength(1);
   });
 
+  it("selects a database with IN", () => {
+    const parsed = parseCross(
+      "-- @conn orders db AS o IN shop\nSELECT 1\n-- @conn crm AS c in `my db`\nSELECT 2\n-- @conn crm AS d\nSELECT 3",
+      driverOf,
+    );
+    if ("problem" in parsed) throw new Error(JSON.stringify(parsed.problem));
+    expect(parsed.script.cross.map((s) => [s.connection, s.alias, s.database])).toEqual([
+      ["orders db", "o", "shop"],
+      ["crm", "c", "my db"],
+      ["crm", "d", undefined],
+    ]);
+  });
+
   it("names a local step with AS", () => {
     const parsed = parseCross("-- @local AS t\nVALUES (1)\n-- @local\nSELECT * FROM t", driverOf);
     if ("problem" in parsed) throw new Error(JSON.stringify(parsed.problem));
@@ -88,6 +101,8 @@ describe("parseCross", () => {
     ["SELECT 1;\n-- @local\nSELECT 2", "codeBeforeFirstStep"],
     ["-- @conn crm\nSELECT 1", "badDirective"],
     ["-- @local t\nSELECT 1", "badDirective"],
+    ["-- @conn crm AS x IN\nSELECT 1", "badDirective"],
+    ["-- @local AS t IN db\nSELECT 1", "badDirective"],
     ["-- @conn nowhere AS x\nSELECT 1", "unknownConnection"],
     ["-- @conn crm AS x\n-- nothing\n-- @local\nSELECT 1", "emptyStep"],
     ["-- @conn crm AS x\nSELECT 1; SELECT 2", "manyStatements"],

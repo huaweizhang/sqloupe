@@ -103,6 +103,40 @@ func (l *localDB) load(ctx context.Context, alias string, cols []Column, rows []
 	return nil
 }
 
+// rows reads a loaded table from offset, at most limit rows (0 = all), in
+// the order they were loaded.
+func (l *localDB) rows(ctx context.Context, table string, offset, limit int) ([][]*string, error) {
+	if limit <= 0 {
+		limit = -1 // SQLite: no limit
+	}
+	rows, err := l.db.QueryContext(ctx, fmt.Sprintf("SELECT * FROM %s ORDER BY rowid LIMIT ? OFFSET ?", quoteIdent(table)), limit, max(offset, 0))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	names, err := rows.Columns()
+	if err != nil {
+		return nil, err
+	}
+	values := make([]any, len(names))
+	ptrs := make([]any, len(names))
+	for i := range values {
+		ptrs[i] = &values[i]
+	}
+	out := [][]*string{}
+	for rows.Next() {
+		if err := rows.Scan(ptrs...); err != nil {
+			return nil, err
+		}
+		row := make([]*string, len(values))
+		for i, v := range values {
+			row[i] = localText(v)
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
 // columns returns the columns of a loaded table.
 func (l *localDB) columns(alias string) ([]Column, bool) {
 	cols, ok := l.tables[strings.ToLower(alias)]

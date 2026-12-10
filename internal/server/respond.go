@@ -64,6 +64,8 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, http.StatusNotFound, "not found")
 	case errors.Is(err, engine.ErrBusy):
 		writeError(w, http.StatusConflict, err.Error())
+	case errors.Is(err, engine.ErrCrossGone):
+		writeError(w, http.StatusGone, lang.Pick(r.Context(), "这次跨库查询的结果已经不在了（标签页又执行过别的语句），请重新执行", "These cross-database results are gone (the tab has run something else since); run the script again"))
 	default:
 		s.log.Error("request failed", "method", r.Method, "path", r.URL.Path, "err", err)
 		writeError(w, http.StatusInternalServerError, "internal error")

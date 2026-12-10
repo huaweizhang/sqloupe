@@ -113,3 +113,26 @@ func TestCrossStepsAreReadOnly(t *testing.T) {
 		t.Fatalf("nextval ran in a cross step: %+v %+v", b.Status, b.Error)
 	}
 }
+
+// TestCrossStepDatabase: a step's database is selected before it runs, a
+// database in MySQL and a schema in PostgreSQL; an unknown one fails the step.
+func TestCrossStepDatabase(t *testing.T) {
+	targets := crossTargets(t)
+	b := runCrossSteps(t, targets,
+		CrossStep{Connection: "mysql", Alias: "m", Database: "mysql", SQL: "SELECT DATABASE() AS db"},
+		CrossStep{Connection: "postgres", Alias: "p", Database: "pg_catalog", SQL: "SELECT current_schema() AS s"},
+	)
+	if b.Status != StatusOK {
+		t.Fatalf("step %d: %+v", b.ErrorStatement, b.Error)
+	}
+	if got := *b.Results[0].Rows[0][0] + " " + *b.Results[1].Rows[0][0]; got != "mysql pg_catalog" {
+		t.Errorf("selected = %s", got)
+	}
+	if !strings.HasSuffix(b.Results[0].Label, " / mysql") {
+		t.Errorf("label = %q", b.Results[0].Label)
+	}
+	b = runCrossSteps(t, targets, CrossStep{Connection: "mysql", Alias: "m", Database: "no_such_db", SQL: "SELECT 1"})
+	if b.Status != StatusError || b.ErrorStatement != 0 || !strings.Contains(b.Error.Message, "no_such_db") {
+		t.Fatalf("unknown database: %+v", b.Error)
+	}
+}

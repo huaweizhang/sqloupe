@@ -13,7 +13,8 @@ import { nextSort, viewRows, type Sort } from "../../lib/result-view";
 import { attachResult } from "../../state/ai";
 import { downloadText, resultsToJSON, toDelimited, toJSON } from "../../lib/export";
 import { formatCount, formatDuration } from "../../lib/format";
-import { runOf, selectResult, state, type Run } from "../../state/app";
+import { api } from "../../api/client";
+import { appendRows, runOf, selectResult, state, type Run } from "../../state/app";
 import { reportError, toast } from "../../state/toast";
 import { Spinner } from "../ui/Button";
 import { Menu, MenuGroup, MenuItem } from "../ui/Menu";
@@ -56,7 +57,7 @@ function Outcome(props: { run: Run; batch: Batch; tabId: number }) {
   const [filter, setFilter] = createSignal("");
   createEffect(
     on(
-      result,
+      () => `${props.run.startedAt}:${props.run.selected}`,
       () => {
         setSort(undefined);
         setFilter("");
@@ -72,6 +73,11 @@ function Outcome(props: { run: Run; batch: Batch; tabId: number }) {
   });
   const view: View = {
     rows: shown,
+    apply: (rows) => {
+      const r = result();
+      if (!r?.columns || (!sort() && !filter().trim())) return rows;
+      return viewRows(r.columns, rows, sort(), filter()).map((i) => rows[i]);
+    },
     filtered: () => filter().trim() !== "",
     describe: () => {
       const r = result();
@@ -132,6 +138,9 @@ function Outcome(props: { run: Run; batch: Batch; tabId: number }) {
 
         <div class={styles.meta}>
           <Show when={result()}>{(r) => <ResultMeta result={r()} view={view} />}</Show>
+          <Show when={pageable(props.run, props.batch, props.run.selected)}>
+            <LoadMore tabId={props.tabId} batch={props.batch} index={props.run.selected} />
+          </Show>
           <Show when={showsError()}>
             <span>{formatDuration(props.batch.durationMs)}</span>
           </Show>
@@ -157,7 +166,7 @@ function Outcome(props: { run: Run; batch: Batch; tabId: number }) {
           </button>
         </Show>
 
-        <CopyMenu run={props.run} batch={props.batch} result={result()} view={view} />
+        <CopyMenu tabId={props.tabId} run={props.run} batch={props.batch} result={result()} view={view} />
       </header>
 
       <Switch>
@@ -208,6 +217,8 @@ function Chip(props: { active: boolean; tone?: "danger" | "warning"; onClick: ()
 /** The grid's sorted and filtered rows. */
 interface View {
   rows: () => Cell[][];
+  /** Sorts and filters other rows of the shown result the same way. */
+  apply: (rows: Cell[][]) => Cell[][];
   filtered: () => boolean;
   /** How the rows were sorted and filtered, for the model. */
   describe: () => string;
@@ -243,14 +254,64 @@ function ResultMeta(props: { result: Result; view: View }) {
   );
 }
 
-function CopyMenu(props: { run: Run; batch: Batch; result: Result | undefined; view: View }) {
-  const tables = () => props.batch.results.filter((r) => r.columns);
+/**
+ * Whether more rows of a result can be fetched: a step of a cross-database
+ * run keeps all its rows on the server, though only the first are sent.
+ */
+function pageable(run: Run, batch: Batch, index: number) {
+  const r = batch.results[index];
+  return Boolean(run.cross && batch.crossId && r?.columns && r.truncated && !r.rowCountAtLeast);
+}
+
+function LoadMore(props: { tabId: number; batch: Batch; index: number }) {
+  const [loading, setLoading] = createSignal(false);
+  const result = () => props.batch.results[props.index];
+  const next = () => Math.min(state.settings.rowLimit, result().rowCount - (result().rows?.length ?? 0));
+  const load = async () => {
+    const { crossId } = props.batch;
+    const index = props.index;
+    setLoading(true);
+    try {
+      const { rows } = await api.tabs.crossRows(props.tabId, crossId!, index, result().rows?.length ?? 0, next());
+      appendRows(props.tabId, crossId!, index, rows);
+    } catch (e) {
+      reportError(e);
+    } finally {
+      setLoading(false);
+    }
+  };
+  return (
+    <button type="button" class={styles.loadMore} disabled={loading()} onClick={load}>
+      {loading() ? <Spinner /> : t().cross.loadMore(formatCount(next()))}
+    </button>
+  );
+}
+
+function CopyMenu(props: { tabId: number; run: Run; batch: Batch; result: Result | undefined; view: View }) {
+  const tables = () => props.batch.results.map((r, index) => ({ r, index })).filter(({ r }) => r.columns);
   const current = () => (props.result?.columns ? props.result : undefined);
 
-  const copy = async (text: string, message: string) => {
+  // All rows of a result: fetched when only some were sent and the server
+  // still has the rest (a cross-database step), else the loaded ones.
+  const fullRows = async (index: number): Promise<{ rows: Cell[][]; complete: boolean }> => {
+    const r = props.batch.results[index];
+    if (!pageable(props.run, props.batch, index)) return { rows: r.rows ?? [], complete: !r.truncated };
+    const { rows } = await api.tabs.crossRows(props.tabId, props.batch.crossId!, index, 0, 0);
+    return { rows, complete: true };
+  };
+
+  // The text may still be on its way: ClipboardItem takes a promise, so the
+  // copy keeps the click's permission while rows are fetched (Safari).
+  const copy = async (text: Promise<string>, message: () => string) => {
     try {
-      await navigator.clipboard.writeText(text);
-      toast(message, "success");
+      try {
+        const blob = text.then((s) => new Blob([s], { type: "text/plain" }));
+        await navigator.clipboard.write([new ClipboardItem({ "text/plain": blob })]);
+      } catch {
+        // No ClipboardItem: copy once the text is there. A failed fetch throws here.
+        await navigator.clipboard.writeText(await text);
+      }
+      toast(message(), "success");
     } catch (e) {
       reportError(e);
     }
@@ -259,34 +320,44 @@ function CopyMenu(props: { run: Run; batch: Batch; result: Result | undefined; v
   // The current result goes as the grid shows it: sorted and filtered.
   const copyCurrent = (format: "json" | "tsv") => {
     const r = current()!;
-    const rows = props.view.rows();
-    const text = format === "json" ? toJSON(r.columns!, rows) : toDelimited(r.columns!, rows, "\t");
-    const what = props.view.filtered() ? t().results.rows(formatCount(rows.length)) : describeRows(r);
-    copy(text, t().results.copiedRows(what));
+    let what = "";
+    const text = fullRows(props.run.selected).then(({ rows, complete }) => {
+      const view = props.view.apply(rows);
+      what = props.view.filtered() || complete ? t().results.rows(formatCount(view.length)) : describeRows(r);
+      return format === "json" ? toJSON(r.columns!, view) : toDelimited(r.columns!, view, "\t");
+    });
+    copy(text, () => t().results.copiedRows(what));
   };
 
-  const exportCsv = () => {
+  const exportCsv = async () => {
     const r = current()!;
-    // A BOM makes Excel read the file as UTF-8.
-    downloadText(`result-${Date.now()}.csv`, "\ufeff" + toDelimited(r.columns!, props.view.rows(), ","), "text/csv");
+    try {
+      const { rows } = await fullRows(props.run.selected);
+      // A BOM makes Excel read the file as UTF-8.
+      downloadText(
+        `result-${Date.now()}.csv`,
+        "\ufeff" + toDelimited(r.columns!, props.view.apply(rows), ","),
+        "text/csv",
+      );
+    } catch (e) {
+      reportError(e);
+    }
   };
 
   const copyAll = () => {
     const sets = tables();
-    const text = resultsToJSON(
-      sets.map((r) => ({
-        statement: props.run.statements[r.statement]?.text ?? "",
-        columns: r.columns!,
-        rows: r.rows ?? [],
-      })),
-    );
-    copy(
-      text,
-      t().results.copiedAll(
-        sets.length,
-        sets.some((r) => r.truncated),
-      ),
-    );
+    let truncated = false;
+    const text = Promise.all(sets.map(({ index }) => fullRows(index))).then((full) => {
+      truncated = full.some((f) => !f.complete);
+      return resultsToJSON(
+        sets.map(({ r }, i) => ({
+          statement: props.run.statements[r.statement]?.text ?? "",
+          columns: r.columns!,
+          rows: full[i].rows,
+        })),
+      );
+    });
+    copy(text, () => t().results.copiedAll(sets.length, truncated));
   };
 
   return (

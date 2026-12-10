@@ -1,7 +1,7 @@
 import { createSignal } from "solid-js";
 import { createStore, produce } from "solid-js/store";
 import { api } from "../api/client";
-import type { Batch, BatchStatus, Connection, ConnectionInput, Settings, Tab, TxState } from "../api/types";
+import type { Batch, BatchStatus, Cell, Connection, ConnectionInput, Settings, Tab, TxState } from "../api/types";
 import { applyLanguage, t } from "../i18n";
 import { sameSql, splitSql, type Script, type Statement } from "../lib/split-sql";
 import { forgetCatalog, refreshCatalog } from "./catalog";
@@ -79,6 +79,21 @@ function setRun(tabId: number, run: Run | undefined) {
     else next.delete(tabId);
     return next;
   });
+}
+
+/**
+ * Adds rows to a result of a cross-database run, fetched after it finished.
+ * Rows for a run the tab has since replaced are dropped.
+ */
+export function appendRows(tabId: number, crossId: number, index: number, rows: Cell[][]) {
+  const current = runOf(tabId);
+  const batch = current?.batch;
+  if (!current || batch?.crossId !== crossId || !batch.results[index]) return;
+  const result = batch.results[index];
+  const all = [...(result.rows ?? []), ...rows];
+  const results = batch.results.slice();
+  results[index] = { ...result, rows: all, truncated: all.length < result.rowCount };
+  setRun(tabId, { ...current, batch: { ...batch, results } });
 }
 
 type RunListener = (tabId: number, run: Run) => void;

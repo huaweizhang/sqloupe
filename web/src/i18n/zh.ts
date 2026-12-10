@@ -177,17 +177,18 @@ export const zh = {
   cross: {
     badge: "跨库",
     badgeHint:
-      "跨库查询：-- @conn 连接名 AS 名字 开始一步，在那个连接上只读执行；-- @local 在本机 SQLite 里合并前面各步的结果。⌘↵ 执行到光标所在的一步，⇧⌘↵ 执行全部",
+      "跨库查询：-- @conn 连接名 AS 名字 [IN 库名] 开始一步，在那个连接上只读执行；-- @local 在本机 SQLite 里合并前面各步的结果。⌘↵ 执行到光标所在的一步，⇧⌘↵ 执行全部",
     running: (steps: number) => `正在执行 ${steps} 步…`,
     failedAt: (n: number) => `第 ${n} 步出错`,
     batches: (n: number) => `分 ${n} 批`,
+    loadMore: (n: string) => `加载下 ${n} 行`,
     batchesHint: "引用的值太多，分成几批执行后合并；聚合、排序、LIMIT 和 DISTINCT 都是每批各自生效",
     problem: (p: CrossProblem): string => {
       switch (p.kind) {
         case "codeBeforeFirstStep":
           return "跨库脚本要从 -- @conn 或 -- @local 开始，第一步之前不能有 SQL";
         case "badDirective":
-          return `看不懂这一行：${p.line}。写法是 -- @conn 连接名 AS 名字，或 -- @local [AS 名字]`;
+          return `看不懂这一行：${p.line}。写法是 -- @conn 连接名 AS 名字 [IN 库名]，或 -- @local [AS 名字]`;
         case "unknownConnection":
           return `第 ${p.step} 步：没有叫“${p.name}”的连接`;
         case "emptyStep":

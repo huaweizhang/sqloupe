@@ -116,6 +116,8 @@ export interface Result {
 export interface CrossStep {
   connection: string;
   alias: string;
+  /** Selected before the step runs: a database in MySQL, a schema in PostgreSQL. */
+  database?: string;
   sql: string;
 }
 
@@ -142,6 +144,8 @@ export interface Batch {
   durationMs: number;
   /** The session's transaction once the batch is over; absent = none. */
   transaction?: TxState;
+  /** A cross-database run whose full rows the server keeps: page them with api.tabs.crossRows. */
+  crossId?: number;
 }
 
 /** A recorded run: internal/store/history.go */

@@ -12,7 +12,8 @@ import { splitSql, type Script, type Statement } from "./split-sql";
 
 // A directive is a whole line: optional indentation, `--`, `@conn` or `@local`.
 const DIRECTIVE = /^[ \t]*--[ \t]*@(conn|local)\b(.*)$/gim;
-const CONN_ARGS = /^(.+?)\s+AS\s+([A-Za-z_][A-Za-z0-9_]*)\s*$/i;
+// `-- @conn <connection> AS <name> [IN <database>]`; the database may be quoted.
+const CONN_ARGS = /^(.+?)\s+AS\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+IN\s+(`[^`]+`|"[^"]+"|\S+))?\s*$/i;
 const LOCAL_ARGS = /^(?:AS\s+([A-Za-z_][A-Za-z0-9_]*))?\s*$/i;
 
 /** Whether a script is a cross-database one: it has a step directive. */
@@ -37,6 +38,7 @@ interface Directive {
   bodyFrom: number;
   connection: string;
   alias: string;
+  database: string;
 }
 
 /**
@@ -59,11 +61,12 @@ export function parseCross(
     if (m[1].toLowerCase() === "conn") {
       const parts = CONN_ARGS.exec(args);
       if (!parts) return { problem: { kind: "badDirective", line: m[0].trim() } };
-      directives.push({ from: m.index, bodyFrom, connection: parts[1].trim(), alias: parts[2] });
+      const database = (parts[3] ?? "").replace(/^([`"])(.*)\1$/, "$2");
+      directives.push({ from: m.index, bodyFrom, connection: parts[1].trim(), alias: parts[2], database });
     } else {
       const parts = LOCAL_ARGS.exec(args);
       if (!parts) return { problem: { kind: "badDirective", line: m[0].trim() } };
-      directives.push({ from: m.index, bodyFrom, connection: "", alias: parts[1] ?? "" });
+      directives.push({ from: m.index, bodyFrom, connection: "", alias: parts[1] ?? "", database: "" });
     }
   }
   if (directives.length === 0) return { problem: { kind: "codeBeforeFirstStep" } };
@@ -102,7 +105,7 @@ export function parseCross(
       to: s.to + offset,
       source: { from: d.from, to: s.source.to + offset },
     });
-    steps.push({ connection: d.connection, alias: d.alias, sql: s.text });
+    steps.push({ connection: d.connection, alias: d.alias, ...(d.database && { database: d.database }), sql: s.text });
   }
   const end = statements[statements.length - 1].source.to;
   return { script: { statements, source: doc.slice(0, end).trim(), cross: steps } };

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"sqloupe/internal/lang"
@@ -33,7 +34,11 @@ type CrossStep struct {
 	Connection string `json:"connection"`
 	// Alias names the step's rows for later steps. Required for remote steps.
 	Alias string `json:"alias"`
-	SQL   string `json:"sql"`
+	// Database is selected on the connection before the step runs, like the
+	// toolbar's picker: a database in MySQL, a schema in PostgreSQL. "" =
+	// the connection's default.
+	Database string `json:"database,omitempty"`
+	SQL      string `json:"sql"`
 }
 
 // CrossRequest is a cross-database script to run in a tab's session.
@@ -69,7 +74,15 @@ func (s *Session) RunCross(ctx context.Context, req CrossRequest) (Batch, error)
 
 	start := time.Now()
 	b := Batch{Status: StatusOK, Results: []Result{}, ErrorStatement: -1}
-	if step, err := runCross(ctx, req, &b); err != nil {
+	kept, step, err := runCross(ctx, req, &b)
+	if kept != nil {
+		// The full rows of each step stay for paging and copying, until the
+		// next run or the tab closes; the results so far even after an error.
+		kept.id = crossRunIDs.Add(1)
+		b.CrossID = kept.id
+		s.keepCross(kept)
+	}
+	if err != nil {
 		if ctx.Err() != nil {
 			err = context.Cause(ctx)
 		}
@@ -101,6 +114,9 @@ func validateCross(ctx context.Context, steps []CrossStep) (int, error) {
 		if strings.TrimSpace(st.SQL) == "" {
 			return i, msg("第 %d 步没有 SQL", "step %d has no SQL", i+1)
 		}
+		if st.Database != "" && st.Connection == "" {
+			return i, msg("第 %d 步是本地步骤，不能指定库", "step %d runs locally and cannot name a database", i+1)
+		}
 		if st.Alias == "" {
 			if st.Connection != "" {
 				return i, msg("第 %d 步要用 AS 起个名字，后面的步骤才能引用它的结果", "step %d needs a name (AS …) for later steps to use its rows", i+1)
@@ -119,15 +135,29 @@ func validateCross(ctx context.Context, steps []CrossStep) (int, error) {
 	return -1, nil
 }
 
-func runCross(ctx context.Context, req CrossRequest, b *Batch) (int, error) {
+// crossRunIDs numbers runs, so that a page asked for after another run is
+// refused instead of coming from the wrong rows.
+var crossRunIDs atomic.Int64
+
+// crossKept is what stays of a run: its local database, where each step's
+// rows are a table, by result index.
+type crossKept struct {
+	id     int64
+	local  *localDB
+	tables []string
+}
+
+// runCross runs the steps into b. The returned crossKept, nil when nothing
+// ran, holds the rows of the steps that did.
+func runCross(ctx context.Context, req CrossRequest, b *Batch) (*crossKept, int, error) {
 	if step, err := validateCross(ctx, req.Steps); err != nil {
-		return step, err
+		return nil, step, err
 	}
 	local, err := openLocal(ctx)
 	if err != nil {
-		return -1, err
+		return nil, -1, err
 	}
-	defer local.close()
+	kept := &crossKept{local: local}
 
 	for i, st := range req.Steps {
 		var res Result
@@ -141,23 +171,60 @@ func runCross(ctx context.Context, req CrossRequest, b *Batch) (int, error) {
 			err = context.Cause(ctx)
 		}
 		if err != nil {
-			return i, stepError(ctx, err)
+			return kept, i, stepError(ctx, err)
 		}
-		if st.Alias != "" {
-			if err := local.load(ctx, st.Alias, res.Columns, rows); err != nil {
-				return i, err
-			}
+		// Every step's rows become a table: named ones for later steps, the
+		// others (#1, #2: not a name a step can take) only for paging.
+		table := st.Alias
+		if table == "" {
+			table = fmt.Sprintf("#%d", i+1)
 		}
+		if err := local.load(ctx, table, res.Columns, rows); err != nil {
+			return kept, i, err
+		}
+		kept.tables = append(kept.tables, table)
 		res.Statement = i
 		res.Label = st.Alias
 		if st.Connection != "" {
 			res.Label += " · " + st.Connection
+			if st.Database != "" {
+				res.Label += " / " + st.Database
+			}
 		} else if res.Label == "" {
 			res.Label = lang.Pick(ctx, "本地", "local")
 		}
 		b.Results = append(b.Results, res)
 	}
-	return -1, nil
+	return kept, -1, nil
+}
+
+// ErrCrossGone is returned for rows of a cross-database run that is no
+// longer kept: another run replaced it, or the tab was closed.
+var ErrCrossGone = errors.New("cross-database rows are gone")
+
+// CrossRows returns rows of step (a result index) of the tab's last
+// cross-database run, which must be run: from offset, at most limit of them
+// (0 = all), in the order the step returned them.
+func (s *Session) CrossRows(ctx context.Context, run int64, step, offset, limit int) ([][]*string, error) {
+	s.crossMu.Lock()
+	defer s.crossMu.Unlock()
+	k := s.cross
+	if k == nil || k.id != run || step < 0 || step >= len(k.tables) {
+		return nil, ErrCrossGone
+	}
+	return k.local.rows(ctx, k.tables[step], offset, limit)
+}
+
+// keepCross replaces the kept rows of the last cross-database run; nil
+// drops them.
+func (s *Session) keepCross(k *crossKept) {
+	s.crossMu.Lock()
+	old := s.cross
+	s.cross = k
+	s.crossMu.Unlock()
+	if old != nil {
+		old.local.close()
+	}
 }
 
 func stepError(ctx context.Context, err error) error {
@@ -178,7 +245,7 @@ func runLocalStep(ctx context.Context, local *localDB, st CrossStep, rowLimit in
 	if err != nil {
 		return Result{}, nil, err
 	}
-	return local.query(ctx, query[0], rowLimit, st.Alias != "", crossMaxRows)
+	return local.query(ctx, query[0], rowLimit, true, crossMaxRows)
 }
 
 // --- remote steps -------------------------------------------------------------
@@ -197,6 +264,11 @@ func runRemoteStep(ctx context.Context, local *localDB, req CrossRequest, st Cro
 		return Result{}, nil, asError(err)
 	}
 	defer c.close()
+	if st.Database != "" {
+		if err := c.useDatabase(ctx, st.Database); err != nil {
+			return Result{}, nil, databaseError(ctx, st.Database, err)
+		}
+	}
 
 	quote, err := quoterFor(ctx, c, t.Driver)
 	if err != nil {

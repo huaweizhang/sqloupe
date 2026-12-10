@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand"
 	"strings"
@@ -583,5 +584,60 @@ func TestExpandCheckedRefusesExtraStatements(t *testing.T) {
 	}
 	if q, err := expandChecked(ctx, l, "SELECT {{w.s}}", "postgres", quoteSQLite, 0); err != nil || q[0] != "SELECT 'x'" {
 		t.Fatalf("expandChecked = %q, %v", q, err)
+	}
+}
+
+// TestCrossUsesAllRowsAndPages: the row limit only bounds what is shown;
+// later steps see every row, and every step's rows can be paged through
+// until the next run.
+func TestCrossUsesAllRowsAndPages(t *testing.T) {
+	s := &Session{}
+	ctx := context.Background()
+	b, err := s.RunCross(ctx, CrossRequest{
+		Steps: []CrossStep{
+			{Alias: "a", SQL: "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2500) SELECT i, i || '.25' AS amt FROM n"},
+			{SQL: "SELECT x.i, y.amt FROM a x JOIN a y ON y.i = 2501 - x.i"},
+			{SQL: "SELECT count(*) AS n, dec_sum(amt) AS total FROM a"},
+		},
+		RowLimit: 3,
+	})
+	if err != nil || b.Status != StatusOK || b.CrossID == 0 {
+		t.Fatalf("RunCross = %+v, %v", b, err)
+	}
+	if r := b.Results[1]; r.RowCount != 2500 || len(r.Rows) != 3 || !r.Truncated {
+		t.Errorf("join: %d rows, %d shown", r.RowCount, len(r.Rows))
+	}
+	if got := fmt.Sprint(column(b.Results[2], 0), column(b.Results[2], 1)); got != `["2500"] ["3126875.00"]` {
+		t.Errorf("summary over all rows = %s", got)
+	}
+
+	page, err := s.CrossRows(ctx, b.CrossID, 1, 3, 2)
+	if err != nil || len(page) != 2 || *page[0][0] != "4" || *page[0][1] != "2497.25" || *page[1][0] != "5" {
+		t.Fatalf("page = %v, %v", page, err)
+	}
+	all, err := s.CrossRows(ctx, b.CrossID, 0, 0, 0)
+	if err != nil || len(all) != 2500 || *all[2499][1] != "2500.25" {
+		t.Fatalf("all = %d rows, %v", len(all), err)
+	}
+	if _, err := s.CrossRows(ctx, b.CrossID, 3, 0, 0); !errors.Is(err, ErrCrossGone) {
+		t.Errorf("step out of range: %v", err)
+	}
+
+	next, _ := s.RunCross(ctx, CrossRequest{Steps: []CrossStep{{SQL: "SELECT 1"}}, RowLimit: 3})
+	if _, err := s.CrossRows(ctx, b.CrossID, 0, 0, 0); !errors.Is(err, ErrCrossGone) {
+		t.Errorf("rows of a replaced run: %v", err)
+	}
+	if rows, err := s.CrossRows(ctx, next.CrossID, 0, 0, 0); err != nil || len(rows) != 1 {
+		t.Errorf("rows of the new run = %v, %v", rows, err)
+	}
+	s.reset(true)
+	if _, err := s.CrossRows(ctx, next.CrossID, 0, 0, 0); !errors.Is(err, ErrCrossGone) {
+		t.Errorf("rows after the tab closed: %v", err)
+	}
+}
+
+func TestCrossLocalStepCannotNameDatabase(t *testing.T) {
+	if step, err := validateCross(context.Background(), []CrossStep{{SQL: "SELECT 1", Database: "x"}}); err == nil || step != 0 {
+		t.Errorf("validateCross = %d, %v", step, err)
 	}
 }
