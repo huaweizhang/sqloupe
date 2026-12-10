@@ -140,6 +140,8 @@ export const zh = {
     showing: (shown: string, total: string) => `显示前 ${shown} 行 · 共 ${total} 行`,
     showingAtLeast: (shown: string, total: string) => `显示前 ${shown} 行 · 至少 ${total} 行`,
     loadMore: (n: string) => `加载下 ${n} 行`,
+    readingAll: "正在读取全部行…",
+    rereading: "正在重新执行这条查询，读取全部行…",
     rereadHint: "超过上限的行没有读回来：加载更多和复制会重新执行这条查询，数据可能已经变化",
     firstRows: (n: string) => `前 ${n} 行（结果超过 100 万行，后面的没有复制）`,
     stoppedTitle: "超过行数上限后就停止了读取，没有统计总行数。可以加载更多（会重新执行这条查询），或在设置中调整上限",

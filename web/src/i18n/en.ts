@@ -139,6 +139,8 @@ export const en: Messages = {
     showing: (shown, total) => `Showing first ${shown} · ${plural(total, "row", "rows")} in total`,
     showingAtLeast: (shown, total) => `Showing first ${shown} · at least ${plural(total, "row", "rows")}`,
     loadMore: (n) => `Load next ${n}`,
+    readingAll: "Reading every row…",
+    rereading: "Running the query again to read every row…",
     rereadHint:
       "The rows beyond the limit were not read: loading more or copying runs the query again, and the data may have changed",
     firstRows: (n) => `the first ${n} rows (the result has over a million; the rest were not copied)`,

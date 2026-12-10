@@ -307,6 +307,7 @@ function CopyMenu(props: { tabId: number; run: Run; batch: Batch; result: Result
   const fullRows = async (index: number): Promise<{ rows: Cell[][]; complete: boolean }> => {
     const r = props.batch.results[index];
     if (!pageable(props.batch, index)) return { rows: r.rows ?? [], complete: !r.truncated };
+    toast(r.rereads ? t().results.rereading : t().results.readingAll, "info");
     const page = await api.tabs.rows(props.tabId, props.batch.runId!, index, 0, 0);
     return { rows: page.rows, complete: !page.rowCountAtLeast && page.rows.length >= page.rowCount };
   };
