@@ -3,7 +3,14 @@ import { createStore, produce } from "solid-js/store";
 import { api, ApiError, type ChatRequest } from "../api/client";
 import type { AIConfig, AIMessage, Catalog, ChatEvent, Knowledge, ToolCall, Usage } from "../api/types";
 import { lang, t } from "../i18n";
-import { asksAcrossDatabases, databaseContext, scopeCatalog, userContent, type LastError } from "../lib/ai-context";
+import {
+  asksAcrossDatabases,
+  connectionsContext,
+  databaseContext,
+  scopeCatalog,
+  userContent,
+  type LastError,
+} from "../lib/ai-context";
 import {
   confirmedContent,
   entriesInScope,
@@ -12,7 +19,18 @@ import {
   runKnowledgeTool,
   staleNotice,
 } from "../lib/ai-knowledge";
-import { ERROR_PREFIX, explainSql, NAMES_MISSING, runTool, toolLabel, type ToolOutcome } from "../lib/ai-tools";
+import {
+  connectionCatalogFailure,
+  connectionFailure,
+  ERROR_PREFIX,
+  explainSql,
+  NAMES_MISSING,
+  runTool,
+  SCHEMA_TOOLS,
+  toolLabel,
+  type ToolEnv,
+  type ToolOutcome,
+} from "../lib/ai-tools";
 import { readSse } from "../lib/sse";
 import { addUsage, type TurnUsage } from "../lib/usage";
 import { applyEditorChange, editorSnapshot } from "../components/editor/SqlEditor";
@@ -241,7 +259,8 @@ export async function sendMessage(tabId: number, text: string, confirmed?: Confi
     await loadKnowledge(conn.id).catch(() => undefined);
     const all = loaded.catalog;
     const knowledge = () => layoutKnowledge(knowledgeFor(conn.id, all, scope), text, catalogOf(conn.id)?.catalog);
-    let body: ChatRequest = { message: { text, content }, context, knowledge: knowledge() };
+    const connections = connectionsContext(state.connections, conn.id);
+    let body: ChatRequest = { message: { text, content }, context, knowledge: knowledge(), connections };
     for (; ; round++) {
       const res = await api.ai.chat(tabId, body, controller.signal);
       const reply = await playReply(res, round, edit);
@@ -262,8 +281,8 @@ export async function sendMessage(tabId: number, text: string, confirmed?: Confi
       // In order: a later call may depend on an earlier one (edit after write).
       const results: { id: string; content: string }[] = [];
       for (const [index, call] of calls.entries())
-        results.push(await runToolCall(tabId, call, `${round}:${index}`, edit));
-      body = { toolResults: results, context, knowledge: knowledge() };
+        results.push(await runToolCall(tabId, call, `${round}:${index}`, edit, controller.signal));
+      body = { toolResults: results, context, knowledge: knowledge(), connections };
     }
   } catch (e) {
     if (controller.signal.aborted) {
@@ -332,15 +351,18 @@ async function runToolCall(
   call: ToolCall,
   key: string,
   edit: Edit,
+  signal: AbortSignal,
 ): Promise<{ id: string; content: string }> {
   const tab = state.tabs.find((t) => t.id === tabId);
   const catalog = catalogOf(tab?.connectionId)?.catalog;
   const scope = catalog ? scopeOf(tabId, catalog) : undefined;
   const name = call.function.name;
+  const args = parseArgs(call.function.arguments);
+  const other = SCHEMA_TOOLS.has(name) && typeof args.connection === "string" ? args.connection.trim() : "";
   let outcome: ToolOutcome;
   if (KNOWLEDGE_TOOLS.has(name) && tab?.connectionId) {
     const connectionId = tab.connectionId;
-    outcome = await runKnowledgeTool(name, parseArgs(call.function.arguments), {
+    outcome = await runKnowledgeTool(name, args, {
       entries: knowledgeOf(connectionId) ?? [],
       catalog,
       save: (input) => saveKnowledge(connectionId, input),
@@ -348,14 +370,28 @@ async function runToolCall(
     });
   } else if (name === "explain_sql" && tab) {
     outcome = await explainSql(call.function.arguments, (sql) => api.tabs.explain(tab.id, sql, tab.database));
+  } else if (other && other !== connectionById(tab?.connectionId)?.name) {
+    outcome = await runOnConnection(name, call.function.arguments, other, tabId, signal);
   } else {
-    outcome = runTool(name, call.function.arguments, {
+    const env: ToolEnv = {
       driver: connectionById(tab?.connectionId)?.driver ?? "postgres",
       editor: editorSnapshot(tabId),
       catalog: catalog && scope ? scopeCatalog(catalog, scope) : catalog,
       defaultSchema: tab?.database || catalog?.defaultSchema || "",
       ...(catalog && scope && { scope: { name: scope, all: catalog } }),
-    });
+      connection: namedConnection,
+    };
+    outcome = runTool(name, call.function.arguments, env);
+    // A cross-database script is checked against the catalogs of the
+    // connections it names: load those missing and check again.
+    if (outcome.needs) {
+      for (const needed of outcome.needs) {
+        const c = state.connections.find((c) => c.name === needed);
+        if (c && !catalogOf(c.id)?.catalog) await untilAborted(loadCatalog(c.id), signal);
+      }
+      // The user may have typed while they loaded.
+      outcome = runTool(name, call.function.arguments, { ...env, editor: editorSnapshot(tabId) });
+    }
   }
   // A rewrite is selected, ready to run; a small edit inside a statement is not
   // (⌘↵ would run just the edited words).
@@ -372,6 +408,57 @@ async function runToolCall(
     else t.parts!.push({ kind: "tool", key, name, status, note: outcome.note });
   });
   return { id: call.id, content: outcome.result };
+}
+
+/** A saved connection by name, as a step of a cross-database script names it. */
+function namedConnection(name: string) {
+  const c = state.connections.find((c) => c.name === name);
+  return c && { driver: c.driver, catalog: catalogOf(c.id)?.catalog };
+}
+
+/**
+ * Runs a tool that reads a catalog on another saved connection, named by the
+ * model: its whole catalog, loading it if needed (which connects to it).
+ */
+async function runOnConnection(
+  tool: string,
+  rawArgs: string,
+  name: string,
+  tabId: number,
+  signal: AbortSignal,
+): Promise<ToolOutcome> {
+  const matches = state.connections.filter((c) => c.name === name);
+  if (matches.length !== 1)
+    return connectionFailure(
+      tool,
+      name,
+      state.connections.map((c) => c.name),
+      matches.length > 1,
+    );
+  const conn = matches[0];
+  if (!catalogOf(conn.id)?.catalog) await untilAborted(loadCatalog(conn.id), signal);
+  const loaded = catalogOf(conn.id);
+  if (!loaded?.catalog) return connectionCatalogFailure(tool, name, loaded?.error ?? "");
+  const outcome = runTool(tool, rawArgs, {
+    driver: conn.driver,
+    editor: editorSnapshot(tabId),
+    catalog: loaded.catalog,
+    defaultSchema: loaded.catalog.defaultSchema,
+  });
+  return { ...outcome, note: t().tools.onConnection(name, outcome.note) };
+}
+
+/** Waits for `promise`, unless the user stops the reply first. */
+function untilAborted(promise: Promise<unknown>, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(new DOMException("Stopped", "AbortError"));
+    if (signal.aborted) return abort();
+    signal.addEventListener("abort", abort, { once: true });
+    promise.then(
+      () => resolve(),
+      () => resolve(),
+    );
+  });
 }
 
 /**
@@ -410,7 +497,9 @@ onRunFinished((tabId, run) => {
   if (run.detached) return;
   // Asked even while the AI is still answering; the card shows once it is done.
   if (!chat?.wrote || !aiConfig()?.hasKey) return;
-  if (run.status !== "ok") {
+  // The knowledge base is the connection's own: a cross-database script,
+  // which reads other connections, is not filed there.
+  if (run.status !== "ok" || run.cross) {
     setChats(tabId, "confirm", undefined);
     return;
   }

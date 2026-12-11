@@ -1,4 +1,4 @@
-import type { Catalog, CatalogTable, Cell, Column, Driver } from "../api/types";
+import type { Catalog, CatalogTable, Cell, Column, Connection, Driver } from "../api/types";
 import { driverLabel } from "./format";
 
 /** Where the editor stands: its text, selection and cursor (offsets). */
@@ -121,6 +121,23 @@ export function databaseContext(
   }
   if (catalog.truncated) lines.push("（数据库的列太多，结构信息本身就不完整。）");
   return lines.join("\n");
+}
+
+/**
+ * The saved connections, for cross-database scripts: name, kind, default
+ * database. Empty when the tab's connection is the only one.
+ */
+export function connectionsContext(connections: Connection[], currentId: number): string {
+  if (connections.length < 2) return "";
+  return connections
+    .map((c) => {
+      const notes: string[] = [driverLabel[c.driver]];
+      if (c.database) notes.push(`默认${c.driver === "mysql" ? "库" : "数据库"} ${c.database}`);
+      if (c.id === currentId) notes.push("当前");
+      if (connections.some((o) => o.id !== c.id && o.name === c.name)) notes.push("有重名，不能用在跨库脚本里");
+      return `- ${c.name}（${notes.join("，")}）`;
+    })
+    .join("\n");
 }
 
 /** A comment on one line, clipped. */

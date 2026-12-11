@@ -136,7 +136,7 @@ func TestAIChatToolLoop(t *testing.T) {
 		events(`{"choices":[{"delta":{"content":"已写入编辑器。"},"finish_reason":"stop"}]}`),
 	}
 
-	rec := call(h, "POST", "/api/tabs/1/ai/chat", `{"message":{"text":"数一下","content":"<editor></editor>\n数一下"},"context":"PostgreSQL，schema public"}`)
+	rec := call(h, "POST", "/api/tabs/1/ai/chat", `{"message":{"text":"数一下","content":"<editor></editor>\n数一下"},"context":"PostgreSQL，schema public","connections":"- 订单库（PostgreSQL，当前）\n- 客户库（MySQL）"}`)
 	if rec.Code != 200 || rec.Header().Get("Content-Type") != "text/event-stream" {
 		t.Fatalf("chat: %d %s", rec.Code, rec.Body)
 	}
@@ -152,7 +152,9 @@ func TestAIChatToolLoop(t *testing.T) {
 	req := g.last()
 	msgs := req["messages"].([]any)
 	system := msgs[0].(map[string]any)["content"].(string)
-	if !strings.Contains(system, "<database>\nPostgreSQL，schema public") || len(req["tools"].([]any)) != len(chatTools) {
+	if !strings.Contains(system, "<database>\nPostgreSQL，schema public") ||
+		!strings.Contains(system, "<connections>\n- 订单库（PostgreSQL，当前）\n- 客户库（MySQL）\n</connections>") ||
+		len(req["tools"].([]any)) != len(chatTools) {
 		t.Fatalf("request = %v", req)
 	}
 	if msgs[1].(map[string]any)["content"] != "<editor></editor>\n数一下" {

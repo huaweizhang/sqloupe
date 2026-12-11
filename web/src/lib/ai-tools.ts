@@ -2,9 +2,11 @@
 // catalog, which live here. Declared for the model in internal/server/ai_prompt.go.
 import type { Catalog, CatalogSchema, CatalogTable, Driver } from "../api/types";
 import { clean, tableName, type EditorSnapshot } from "./ai-context";
+import { isCrossScript, parseCross } from "./cross-sql";
 import { splitSql } from "./split-sql";
 import { checkNames } from "./sql-refs";
 import { t } from "../i18n";
+import { zh } from "../i18n/zh";
 
 /** A change to the editor text, in offsets of the snapshot it was made from. */
 export interface EditorChange {
@@ -23,6 +25,18 @@ export interface ToolOutcome {
   change?: EditorChange;
   /** Done, but with something the model was told to look into. */
   warning?: boolean;
+  /**
+   * Connections whose catalogs the name check of a cross-database script
+   * wanted but did not have: load them and run the tool again.
+   */
+  needs?: string[];
+}
+
+/** A saved connection as a cross-database step names it. */
+export interface NamedConnection {
+  driver: Driver;
+  /** Unset while not loaded. */
+  catalog?: Catalog;
 }
 
 export interface ToolEnv {
@@ -36,6 +50,8 @@ export interface ToolEnv {
    * then holds only it, and `all` the whole database.
    */
   scope?: { name: string; all: Catalog };
+  /** Looks up a saved connection by name, for the steps of a cross-database script. */
+  connection?: (name: string) => NamedConnection | undefined;
 }
 
 /** Whether `schema` exists but lies outside the chat's scope. */
@@ -55,6 +71,25 @@ export const ERROR_PREFIX = "错误：";
 export const NAMES_MISSING = "对照表结构，下面这些名称不存在";
 
 const failure = (result: string, note: string): ToolOutcome => ({ ok: false, result: ERROR_PREFIX + result, note });
+
+/** The tools that read a catalog and take a `connection` argument. */
+export const SCHEMA_TOOLS = new Set(["list_tables", "search_schema", "describe_tables"]);
+
+/** For a `connection` argument that names no saved connection, or several. */
+export function connectionFailure(tool: string, name: string, known: string[], duplicate: boolean): ToolOutcome {
+  const why = duplicate
+    ? `有多个连接叫 ${name}，分不清是哪一个；请用户先改名`
+    : `没有叫 ${name} 的连接。已保存的连接：${known.join("、")}`;
+  return failure(why, t().tools.noSuchConnection(toolLabel(tool), name));
+}
+
+/** For another connection whose catalog could not be loaded. */
+export function connectionCatalogFailure(tool: string, name: string, error: string): ToolOutcome {
+  return failure(
+    `连接 ${name} 的表结构没有加载成功${error ? `：${error}` : ""}`,
+    t().tools.connectionFailed(toolLabel(tool), name),
+  );
+}
 
 export function runTool(name: string, rawArgs: string, env: ToolEnv): ToolOutcome {
   let args: Record<string, unknown>;
@@ -159,10 +194,12 @@ function editSql(args: Record<string, unknown>, editor: EditorSnapshot): ToolOut
  * model about those that do not exist.
  */
 function checked(outcome: ToolOutcome, env: ToolEnv): ToolOutcome {
-  if (!outcome.ok || !outcome.change || !env.catalog) return outcome;
+  if (!outcome.ok || !outcome.change) return outcome;
   const { doc } = env.editor;
   const after = applyChange(doc, outcome.change);
   const end = outcome.change.from + outcome.change.insert.length;
+  if (env.connection && isCrossScript(after)) return checkedCross(outcome, after, end, env.connection);
+  if (!env.catalog) return outcome;
   // The statements the change touched, as they read afterwards.
   const touched = splitSql(after, env.driver)
     .filter((s) => s.source.from <= end && s.source.to >= outcome.change!.from)
@@ -178,6 +215,65 @@ function checked(outcome: ToolOutcome, env: ToolEnv): ToolOutcome {
       `${outcome.result}\n但是${NAMES_MISSING}，SQL 很可能写错了：\n${list}\n` +
       "请用 search_schema、describe_tables 查清楚，再用 edit_sql 改正；如果确认没错（比如是你自己定义的别名），在回复里向用户说明。",
     note: t().tools.namesMissing(outcome.note, problems.length),
+  };
+}
+
+/**
+ * The name check of a cross-database script: each step the change touched,
+ * against the catalog of the connection it runs on, where unqualified names
+ * mean its `IN` database or else the connection's default one. Local steps
+ * are not checked: their tables are the earlier steps' rows.
+ */
+function checkedCross(
+  outcome: ToolOutcome,
+  after: string,
+  end: number,
+  connection: (name: string) => NamedConnection | undefined,
+): ToolOutcome {
+  const parsed = parseCross(after, (name) => connection(name)?.driver);
+  if ("problem" in parsed)
+    return {
+      ...outcome,
+      warning: true,
+      result:
+        `${outcome.result}\n但是编辑器里现在是一个无法执行的跨库脚本：${zh.cross.problem(parsed.problem)}。` +
+        "请改正（编辑器里有别的 SQL 时，先问用户能不能替换全部内容）。",
+      note: t().tools.crossBroken(outcome.note),
+    };
+
+  const problems: string[] = [];
+  const unverified: string[] = [];
+  const needs = new Set<string>();
+  const from = outcome.change!.from;
+  parsed.script.cross.forEach((step, i) => {
+    const { source } = parsed.script.statements[i];
+    if (!step.connection || source.from > end || source.to < from) return;
+    const where = `第 ${i + 1} 步（${step.connection}${step.database ? ` 的 ${step.database}` : ""}）`;
+    const found = connection(step.connection)!; // the script parsed, so it exists
+    if (!found.catalog) {
+      needs.add(step.connection);
+      unverified.push(where);
+      return;
+    }
+    // A reference expands to a list of values.
+    const sql = step.sql.replace(/\{\{[^}]*\}\}/g, "NULL");
+    const defaultSchema = step.database || found.catalog.defaultSchema;
+    for (const p of checkNames(sql, found.driver, found.catalog, defaultSchema))
+      problems.push(`- ${where} ${p.name}：${p.message}`);
+  });
+
+  let result = outcome.result;
+  if (problems.length)
+    result +=
+      `\n但是${NAMES_MISSING}，SQL 很可能写错了：\n${problems.join("\n")}\n` +
+      "请带上 connection 参数用 search_schema、describe_tables 查清楚，再用 edit_sql 改正；如果确认没错，在回复里向用户说明。";
+  if (unverified.length)
+    result += `\n${unverified.join("、")}所在连接的表结构没有加载成功，这些步骤的名称没有核对，请提醒用户留意。`;
+  return {
+    ...outcome,
+    result,
+    ...(problems.length && { warning: true, note: t().tools.namesMissing(outcome.note, problems.length) }),
+    ...(needs.size && { needs: [...needs] }),
   };
 }
 

@@ -122,6 +122,9 @@ type chatRequest struct {
 	Context string `json:"context"`
 	// Knowledge is the connection's knowledge base, as the client lays it out.
 	Knowledge string `json:"knowledge"`
+	// Connections lists the saved connections, for cross-database scripts;
+	// empty when there is only the tab's own.
+	Connections string `json:"connections"`
 }
 
 // chatEvent is one server-sent event of a chat reply.
@@ -211,7 +214,7 @@ func (s *Server) aiChat(w http.ResponseWriter, r *http.Request) {
 		history = append(history, ai.Message{Role: "user", Content: req.Message.Content})
 	}
 
-	messages := append([]ai.Message{{Role: "system", Content: systemPrompt(req.Context, req.Knowledge, lang.Of(ctx))}}, trimHistory(repairToolCalls(history))...)
+	messages := append([]ai.Message{{Role: "system", Content: systemPrompt(req.Context, req.Knowledge, req.Connections, lang.Of(ctx))}}, trimHistory(repairToolCalls(history))...)
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")

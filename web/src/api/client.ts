@@ -148,4 +148,6 @@ export interface ChatRequest {
   context: string;
   /** The connection's knowledge base, laid out for the system prompt. */
   knowledge: string;
+  /** The saved connections, for cross-database scripts; "" when there is only one. */
+  connections: string;
 }

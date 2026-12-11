@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { Catalog } from "../api/types";
-import { databaseContext, userContent } from "./ai-context";
-import { applyChange, ERROR_PREFIX, findTable, runTool, type ToolEnv } from "./ai-tools";
+import type { Catalog, Connection } from "../api/types";
+import { connectionsContext, databaseContext, userContent } from "./ai-context";
+import { applyChange, ERROR_PREFIX, findTable, runTool, type NamedConnection, type ToolEnv } from "./ai-tools";
 
 const catalog: Catalog = {
   defaultSchema: "public",
@@ -210,6 +210,126 @@ describe("name check after writing", () => {
     const bad = runTool("edit_sql", JSON.stringify({ old: "SELECT holder", new: "SELECT holder, cvv" }), env(doc));
     expect(bad.result).toContain("cvv：crm.lead_cards 没有列 cvv");
     expect(bad.result).not.toContain("nope");
+  });
+});
+
+describe("name check of a cross-database script", () => {
+  const shop: Catalog = {
+    defaultSchema: "shop",
+    truncated: false,
+    schemas: [
+      {
+        name: "shop",
+        tables: [
+          {
+            name: "customers",
+            kind: "table",
+            columns: [
+              { name: "id", type: "int", notNull: true, primaryKey: true },
+              { name: "name", type: "varchar(50)", notNull: true, primaryKey: false },
+            ],
+          },
+        ],
+      },
+      { name: "archive", tables: [] },
+    ],
+  };
+  const connections: Record<string, NamedConnection> = {
+    订单库: { driver: "postgres", catalog },
+    客户库: { driver: "mysql", catalog: shop },
+    冷库: { driver: "mysql" },
+  };
+  const crossEnv = (doc: string): ToolEnv => ({
+    ...env(doc),
+    // Kept to crm, as if the user had selected it on the tab: steps ignore that.
+    catalog: { ...catalog, schemas: catalog.schemas.filter((s) => s.name === "crm") },
+    defaultSchema: "crm",
+    connection: (name) => connections[name],
+  });
+  const script = (customers: string) =>
+    [
+      "-- @conn 订单库 AS o",
+      "SELECT id FROM orders;",
+      "-- @conn 客户库 AS c",
+      `SELECT ${customers} FROM customers WHERE id IN ({{o.id}});`,
+      "-- @local",
+      "SELECT nothing_checked FROM o JOIN c ON c.id = o.id;",
+    ].join("\n");
+
+  it("checks each step against its own connection, with references and local steps left alone", () => {
+    const out = runTool("write_sql", JSON.stringify({ sql: script("id, name"), mode: "replace_all" }), crossEnv(""));
+    expect(out.warning).toBeUndefined();
+    expect(out.needs).toBeUndefined();
+    expect(out.result).not.toContain("没有核对");
+  });
+
+  it("names the step and connection of a missing name", () => {
+    const out = runTool("write_sql", JSON.stringify({ sql: script("id, phone"), mode: "replace_all" }), crossEnv(""));
+    expect(out.warning).toBe(true);
+    expect(out.result).toContain("- 第 2 步（客户库） phone：");
+    expect(out.result).not.toContain("第 1 步");
+  });
+
+  it("resolves unqualified names in the step's IN database", () => {
+    const sql = "-- @conn 客户库 AS c IN archive\nSELECT id FROM customers;";
+    const out = runTool("write_sql", JSON.stringify({ sql, mode: "replace_all" }), crossEnv(""));
+    expect(out.warning).toBe(true);
+    expect(out.result).toContain("第 1 步（客户库 的 archive）");
+  });
+
+  it("asks for catalogs not loaded, and says what went unchecked", () => {
+    const sql = "-- @conn 冷库 AS x\nSELECT a FROM b;";
+    const out = runTool("write_sql", JSON.stringify({ sql, mode: "replace_all" }), crossEnv(""));
+    expect(out.needs).toEqual(["冷库"]);
+    expect(out.result).toContain("第 1 步（冷库）所在连接的表结构没有加载成功");
+  });
+
+  it("reports a script that cannot run", () => {
+    const unknown = runTool(
+      "write_sql",
+      JSON.stringify({ sql: "-- @conn 别处 AS x\nSELECT 1;", mode: "replace_all" }),
+      crossEnv(""),
+    );
+    expect(unknown.warning).toBe(true);
+    expect(unknown.result).toContain("没有叫“别处”的连接");
+    // Inserted after the user's own SQL, the whole editor no longer runs.
+    const mixed = runTool(
+      "write_sql",
+      JSON.stringify({ sql: "-- @conn 客户库 AS c\nSELECT id FROM customers;", mode: "insert_at_cursor" }),
+      crossEnv("SELECT 1;"),
+    );
+    expect(mixed.result).toContain("第一步之前不能有 SQL");
+  });
+
+  it("checks plain SQL as before", () => {
+    const out = runTool(
+      "write_sql",
+      JSON.stringify({ sql: "SELECT nope FROM leads;", mode: "replace_all" }),
+      crossEnv(""),
+    );
+    expect(out.result).toContain("nope");
+    expect(out.result).not.toContain("步");
+  });
+});
+
+describe("connections for the prompt", () => {
+  const conn = (id: number, name: string, driver: "postgres" | "mysql", database = "") =>
+    ({ id, name, driver, database }) as Connection;
+
+  it("is empty with a single connection", () => {
+    expect(connectionsContext([conn(1, "a", "postgres")], 1)).toBe("");
+  });
+
+  it("lists every connection, marking the current one and duplicate names", () => {
+    const text = connectionsContext(
+      [conn(1, "订单库", "postgres", "orders"), conn(2, "客户库", "mysql", "shop"), conn(3, "客户库", "mysql")],
+      1,
+    );
+    expect(text.split("\n")).toEqual([
+      "- 订单库（PostgreSQL，默认数据库 orders，当前）",
+      "- 客户库（MySQL，默认库 shop，有重名，不能用在跨库脚本里）",
+      "- 客户库（MySQL，有重名，不能用在跨库脚本里）",
+    ]);
   });
 });
 
