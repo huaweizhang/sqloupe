@@ -7,6 +7,8 @@ interface MenuProps {
   /** Accessible name of the trigger button. */
   label: string;
   trigger: JSX.Element;
+  /** Styles the trigger as an icon button, for a trigger that is just an icon. */
+  icon?: boolean;
   children: JSX.Element;
 }
 
@@ -54,8 +56,9 @@ export function Menu(props: MenuProps) {
       <button
         ref={button}
         type="button"
-        class={`${styles.button} ${styles.ghost} ${styles.sm}`}
+        class={props.icon ? styles.iconButton : `${styles.button} ${styles.ghost} ${styles.sm}`}
         aria-label={props.label}
+        title={props.icon ? props.label : undefined}
         aria-haspopup="menu"
         aria-expanded={open()}
         onClick={() => setOpen(!open())}

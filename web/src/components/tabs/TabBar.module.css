@@ -17,6 +17,10 @@
   scrollbar-width: none;
 }
 
+.more {
+  margin-left: auto;
+}
+
 .tab {
   position: relative;
   display: flex;

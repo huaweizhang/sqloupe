@@ -55,6 +55,9 @@ export const en: Messages = {
     newTab: "New tab",
     renameHint: (title) => `${title} (double-click or right-click to rename)`,
     close: "Close tab",
+    more: "More tab actions",
+    closeOthers: "Close other tabs",
+    closeAll: "Close all tabs",
     nameLabel: "Tab name",
     defaultTitle: (n) => `Query ${n}`,
   },
@@ -88,6 +91,8 @@ export const en: Messages = {
       `${action} closes its connection, and the transaction's changes are rolled back.`,
     confirmButton: "Roll back and continue",
     actionClose: "Closing the tab",
+    actionCloseOthers: "Closing the other tabs",
+    actionCloseAll: "Closing all tabs",
     actionSave: "Saving the connection",
   },
 

@@ -57,6 +57,9 @@ export const zh = {
     newTab: "新建标签页",
     renameHint: (title: string) => `${title}（双击或右键可重命名）`,
     close: "关闭标签页",
+    more: "更多标签页操作",
+    closeOthers: "关闭其他标签页",
+    closeAll: "关闭全部标签页",
     nameLabel: "标签页名称",
     defaultTitle: (n: number) => `查询 ${n}`,
   },
@@ -89,6 +92,8 @@ export const zh = {
       `${tabs.map((t) => `“${t}”`).join("、")} 里有未提交的事务。${action}会断开它的连接，事务里的修改会被回滚。`,
     confirmButton: "回滚并继续",
     actionClose: "关闭标签页",
+    actionCloseOthers: "关闭其他标签页",
+    actionCloseAll: "关闭全部标签页",
     actionSave: "保存连接设置",
   },
 

@@ -1,3 +1,4 @@
+import Ellipsis from "lucide-solid/icons/ellipsis";
 import Plus from "lucide-solid/icons/plus";
 import X from "lucide-solid/icons/x";
 import { createSignal, For, Show } from "solid-js";
@@ -5,6 +6,8 @@ import type { Tab } from "../../api/types";
 import {
   activateTab,
   activeTab,
+  closeAllTabs,
+  closeOtherTabs,
   closeTab,
   connectionById,
   connectionTabs,
@@ -15,6 +18,7 @@ import {
 } from "../../state/app";
 import { reportError } from "../../state/toast";
 import { IconButton } from "../ui/Button";
+import { Menu, MenuItem } from "../ui/Menu";
 import { t } from "../../i18n";
 import styles from "./TabBar.module.css";
 
@@ -27,6 +31,15 @@ export function TabBar() {
       <IconButton title={t().tabs.newTab} onClick={() => newTab().catch(reportError)}>
         <Plus />
       </IconButton>
+      {/* At the far end, so the menu, which opens leftward, has room. */}
+      <div class={styles.more}>
+        <Menu label={t().tabs.more} icon trigger={<Ellipsis />}>
+          <Show when={connectionTabs(state.selectedConnectionId).length > 1}>
+            <MenuItem onSelect={() => closeOtherTabs().catch(reportError)}>{t().tabs.closeOthers}</MenuItem>
+          </Show>
+          <MenuItem onSelect={() => closeAllTabs().catch(reportError)}>{t().tabs.closeAll}</MenuItem>
+        </Menu>
+      </div>
     </div>
   );
 }

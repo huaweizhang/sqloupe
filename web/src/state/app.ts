@@ -356,6 +356,40 @@ export async function closeTab(id: number) {
   else if (state.activeTabs[tab.connectionId] === id) activateTab(remaining[Math.min(index, remaining.length - 1)].id);
 }
 
+/** Closes every tab of a connection (the selected one by default), then opens a fresh one. */
+export async function closeAllTabs(connectionId = state.selectedConnectionId) {
+  if (connectionId) await closeTabsOf(connectionId, t().transaction.actionCloseAll);
+}
+
+/** Closes the tabs of a connection other than `id` (the active tab by default). */
+export async function closeOtherTabs(id = activeTab()?.id) {
+  const tab = state.tabs.find((t) => t.id === id);
+  if (tab) await closeTabsOf(tab.connectionId, t().transaction.actionCloseOthers, tab.id);
+}
+
+/**
+ * Closes the tabs of a connection except `keep`, opening a fresh tab if none
+ * is left. Tabs the server failed to delete stay open.
+ */
+async function closeTabsOf(connectionId: number, action: string, keep?: number) {
+  const tabs = connectionTabs(connectionId).filter((tab) => tab.id !== keep);
+  if (tabs.length === 0) return;
+  if (!(await confirmRollback(tabs, action))) return;
+
+  const results = await Promise.allSettled(tabs.map((tab) => api.tabs.remove(tab.id)));
+  const closed = new Set(tabs.filter((_, i) => results[i].status === "fulfilled").map((tab) => tab.id));
+  for (const id of closed) forgetTab(id);
+  setState("tabs", (list) => list.filter((t) => !closed.has(t.id)));
+
+  const remaining = connectionTabs(connectionId);
+  if (remaining.length === 0) await newTab(connectionId);
+  else if (closed.has(state.activeTabs[connectionId]))
+    activateTab((remaining.find((tab) => tab.id === keep) ?? remaining[0]).id);
+
+  const failure = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
+  if (failure) throw failure.reason;
+}
+
 /** Drops what is kept in memory for a tab that is going away. */
 function forgetTab(id: number) {
   clearTimeout(pendingSaves.get(id));
