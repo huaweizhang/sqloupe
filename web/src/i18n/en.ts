@@ -184,6 +184,50 @@ export const en: Messages = {
     characters: (n) => plural(n, "character", "characters"),
   },
 
+  edit: {
+    addRow: "Add a row",
+    deleteRow: "Delete the selected row (⌘⌫); again to restore it",
+    setNull: "Set the selected cell to NULL",
+    setEmpty: "Set the selected cell to the empty string",
+    setDefault: "Leave this column of the new row to its default",
+    discard: "Discard all changes",
+    submit: (n) =>
+      n > 0
+        ? `Write ${plural(String(n), "change", "changes")} to the database (⌘S)`
+        : "Edit cells, add or delete rows, then click here to write them to the database",
+    hint: "↵ confirms, ⇧↵ new line, Tab next column, Esc cancels. To see the full value: Space, or ⌥ double-click",
+    pending: (n) => plural(String(n), "change", "changes"),
+    submitted: (n, inTransaction) =>
+      `Wrote ${plural(String(n), "change", "changes")}${inTransaction ? "; they are in the open transaction and take effect when it commits" : ""}`,
+    failed: (change) =>
+      change < 0 ? "Nothing was written" : `Change ${change + 1} failed; none of the changes were written`,
+    selectFirst: "Select a cell first",
+    loadMoreBlocked: "Write or discard the changes before loading more",
+    default: "DEFAULT",
+    readOnlyConnection: "Read-only connection",
+    readOnly: (r) => {
+      switch (r.kind) {
+        case "manyTables":
+          return "Read-only: the result comes from several tables";
+        case "view":
+          return `Read-only: ${r.table} is a view`;
+        case "noKey":
+          return `Read-only: ${r.table} has no primary key (or unique NOT NULL key) to find rows by`;
+        case "keyMissing":
+          return `Read-only: the result lacks ${r.table}'s key columns ${r.columns.join(", ")}`;
+        case "binaryKey":
+          return `Read-only: ${r.table}'s key is a binary column`;
+      }
+    },
+    discardTitle: "Discard unwritten changes?",
+    discardMessage: (n) =>
+      `${plural(String(n), "change", "changes")} in the results have not been written to the database; running again discards them.`,
+    discardButton: "Discard and run",
+    closeMessage: (n) =>
+      `${plural(String(n), "change", "changes")} in the results have not been written to the database; closing discards them.`,
+    closeButton: "Discard and close",
+  },
+
   cross: {
     badge: "Cross-database",
     badgeHint:

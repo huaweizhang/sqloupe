@@ -7,6 +7,8 @@ import type {
   Connection,
   ConnectionInput,
   CrossStep,
+  Edit,
+  EditResult,
   Page,
   HistoryEntry,
   Knowledge,
@@ -85,6 +87,8 @@ export const api = {
     /** More rows of a result of the tab's last run, from `offset`; `limit` 0 = all. */
     rows: (id: number, run: number, result: number, offset: number, limit: number) =>
       request<Page>("GET", `/api/tabs/${id}/rows?run=${run}&result=${result}&offset=${offset}&limit=${limit}`),
+    /** Applies changes to a result's rows, in the tab's session; a database error comes back in the result. */
+    edit: (id: number, edit: Edit) => request<EditResult>("POST", `/api/tabs/${id}/edit`, edit),
     cancel: (id: number) => request<{ cancelled: boolean }>("POST", `/api/tabs/${id}/cancel`),
     /** The plan of one statement, without running it; a refusal or SQL error comes back as `error`. */
     explain: (id: number, sql: string, database: string) =>

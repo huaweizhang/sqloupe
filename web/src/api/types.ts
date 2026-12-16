@@ -90,6 +90,20 @@ export interface Column {
   name: string;
   type: string;
   kind: Kind;
+  /** The table column the values come from unchanged; absent for expressions. */
+  source?: ColumnSource;
+}
+
+/**
+ * Where a result column comes from: MySQL names the table and column,
+ * PostgreSQL gives the table's OID and the column's number (see the catalog).
+ */
+export interface ColumnSource {
+  schema?: string;
+  table?: string;
+  column?: string;
+  oid?: number;
+  attnum?: number;
 }
 
 /** A cell is its text representation, or null for SQL NULL. */
@@ -112,6 +126,41 @@ export interface Result {
   batches?: number;
   /** The rows beyond those shown were not kept: reading them runs the statement again. */
   rereads?: boolean;
+  /** Client only: the rows were edited since the server sent them. */
+  edited?: boolean;
+  /** Client only: rows inserted less rows deleted by edits, to read more from the right place. */
+  shift?: number;
+}
+
+/** Changes to the rows of one table, applied together: internal/engine/edit.go */
+export interface Edit {
+  schema: string;
+  table: string;
+  /** The columns that pick out one row. */
+  key: string[];
+  /** Read back after each insert and update, in this order. */
+  columns: string[];
+  /** Numeric columns: their integers are written as numbers. */
+  numbers: string[];
+  changes: EditChange[];
+}
+
+export interface EditChange {
+  op: "insert" | "update" | "delete";
+  /** The row's key values as read (update, delete). */
+  key?: string[];
+  /** The values written; an insert leaves out the columns that get defaults. */
+  set?: { column: string; value: Cell }[];
+}
+
+export interface EditResult {
+  /** Each change's row as stored (Edit.columns); null for deletes and rows that could not be read back. */
+  rows?: (Cell[] | null)[];
+  error?: DbError;
+  /** The failing change; -1 when starting or committing failed. */
+  failed: number;
+  transaction?: TxState;
+  durationMs: number;
 }
 
 /** One step of a cross-database script: on a saved connection by name, or local ("" ). */
@@ -179,6 +228,8 @@ export interface TableColumn {
   notNull: boolean;
   primaryKey: boolean;
   comment?: string;
+  /** PostgreSQL: the column's number, as result columns name it. */
+  attnum?: number;
 }
 
 export interface TableIndex {
@@ -198,6 +249,8 @@ export interface ForeignKey {
 export interface CatalogTable {
   name: string;
   kind: "table" | "view";
+  /** PostgreSQL: the table's OID, as result columns name it. */
+  oid?: number;
   comment?: string;
   columns: TableColumn[];
   indexes?: TableIndex[];

@@ -4,6 +4,7 @@
  * tool results, schema context) stays in the code that builds it.
  */
 import type { CrossProblem } from "../lib/cross-sql";
+import type { ReadOnlyReason } from "../lib/result-edit";
 
 export const zh = {
   common: {
@@ -180,6 +181,45 @@ export const zh = {
     running: (statements: number) => `正在执行${statements > 1 ? ` ${statements} 条语句` : ""}…`,
     cellCopied: "已复制单元格",
     characters: (n: string) => `${n} 字符`,
+  },
+
+  edit: {
+    addRow: "添加一行",
+    deleteRow: "删除选中的行（⌘⌫），再按一次恢复",
+    setNull: "把选中的单元格设为 NULL",
+    setEmpty: "把选中的单元格设为空串",
+    setDefault: "新行的这一列不填，用默认值",
+    discard: "放弃全部修改",
+    submit: (n: number) =>
+      n > 0 ? `把 ${n} 处修改写入数据库（⌘S）` : "修改单元格、添加或删除行之后，点这里写入数据库",
+    hint: "↵ 确认，⇧↵ 换行，Tab 下一列，Esc 取消。查看完整值：选中后按空格，或 ⌥ 双击",
+    pending: (n: number) => `${n} 处修改`,
+    submitted: (n: number, inTransaction: boolean) =>
+      `已写入 ${n} 处修改${inTransaction ? "；它们在当前事务里，提交事务后才生效" : ""}`,
+    failed: (change: number) => (change < 0 ? "修改没有写入" : `第 ${change + 1} 处修改失败，全部修改都没有写入`),
+    selectFirst: "先选中一个单元格",
+    loadMoreBlocked: "先写入或放弃修改，再加载更多",
+    default: "DEFAULT",
+    readOnlyConnection: "只读连接，不能修改",
+    readOnly: (r: ReadOnlyReason): string => {
+      switch (r.kind) {
+        case "manyTables":
+          return "只读：结果来自多张表";
+        case "view":
+          return `只读：${r.table} 是视图`;
+        case "noKey":
+          return `只读：${r.table} 没有主键（或非空的唯一键），无法定位要修改的行`;
+        case "keyMissing":
+          return `只读：结果里缺少 ${r.table} 的主键列 ${r.columns.join(", ")}`;
+        case "binaryKey":
+          return `只读：${r.table} 的主键是二进制列`;
+      }
+    },
+    discardTitle: "放弃未写入的修改？",
+    discardMessage: (n: number) => `结果里有 ${n} 处修改还没有写入数据库，重新执行会丢弃它们。`,
+    discardButton: "放弃修改并执行",
+    closeMessage: (n: number) => `结果里有 ${n} 处修改还没有写入数据库，关闭会丢弃它们。`,
+    closeButton: "放弃修改并关闭",
   },
 
   cross: {

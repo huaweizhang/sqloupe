@@ -3,6 +3,7 @@ import ArrowDown from "lucide-solid/icons/arrow-down";
 import ArrowUp from "lucide-solid/icons/arrow-up";
 import { createEffect, createMemo, createSignal, For, on, Show } from "solid-js";
 import type { Cell, Column } from "../../api/types";
+import type { NewCell } from "../../lib/result-edit";
 import type { Sort } from "../../lib/result-view";
 import { toast } from "../../state/toast";
 import { ValueViewer } from "./ValueViewer";
@@ -17,9 +18,30 @@ const MAX_WIDTH = 420;
 const CELL_PADDING = 30;
 const SAMPLE_ROWS = 200;
 
-interface Position {
+export interface Position {
   row: number;
   col: number;
+}
+
+/**
+ * Editing, when the result can be edited. Row indexes count the shown rows,
+ * then the new rows after them.
+ */
+export interface GridEdit {
+  /** New rows, shown after the rows. */
+  added: () => readonly NewCell[][];
+  /** What a cell shows, its pending value included; undefined = the default. */
+  value: (row: number, col: number) => NewCell;
+  state: (row: number) => "deleted" | "added" | undefined;
+  changed: (row: number, col: number) => boolean;
+  editable: (row: number, col: number) => boolean;
+  set: (row: number, col: number, value: Cell) => void;
+  toggleDelete: (row: number) => void;
+  submit: () => void;
+}
+
+export interface GridControls {
+  select: (p: Position) => void;
 }
 
 interface ResultGridProps {
@@ -29,26 +51,46 @@ interface ResultGridProps {
   sort?: Sort;
   /** A click on a column's header. */
   onSort?: (column: number) => void;
+  /**
+   * Scroll and selection go back to the start when this changes; by default
+   * when the rows do. Edited rows are new arrays without being new rows.
+   */
+  resetKey?: unknown;
+  edit?: GridEdit;
+  onSelect?: (p: Position | undefined) => void;
+  controls?: (c: GridControls) => void;
 }
 
 /**
- * A virtualized, read-only grid. Only the visible rows are in the DOM, so a
- * result of any size scrolls smoothly; column widths are measured from the
- * header and a sample of rows.
+ * A virtualized grid. Only the visible rows are in the DOM, so a result of
+ * any size scrolls smoothly; column widths are measured from the header and
+ * a sample of rows. With `edit`, cells can be changed in place.
  */
 export function ResultGrid(props: ResultGridProps) {
   let scroller!: HTMLDivElement;
   const [selected, setSelected] = createSignal<Position>();
   const [viewing, setViewing] = createSignal<Position>();
+  // The cell being edited, and its text so far.
+  const [editing, setEditing] = createSignal<Position>();
+  const [text, setText] = createSignal("");
+  let dirty = false;
+
+  const count = () => props.rows.length + (props.edit?.added().length ?? 0);
+  const valueAt = (row: number, col: number): NewCell =>
+    props.edit ? props.edit.value(row, col) : props.rows[row]?.[col];
 
   const widths = createMemo(() => measureColumns(props.columns, props.rows));
-  const gutterWidth = createMemo(() => Math.max(44, String(props.rows.length).length * 8 + 24));
+  const gutterWidth = createMemo(() => Math.max(44, String(count()).length * 8 + 24));
+  const lefts = createMemo(() => {
+    let x = gutterWidth();
+    return widths().map((w) => ((x += w), x - w));
+  });
   const template = createMemo(() => [gutterWidth(), ...widths()].map((w) => `${w}px`).join(" "));
   const totalWidth = createMemo(() => widths().reduce((sum, w) => sum + w, gutterWidth()));
 
   const virtualizer = createVirtualizer({
     get count() {
-      return props.rows.length;
+      return count();
     },
     getScrollElement: () => scroller,
     estimateSize: () => ROW_HEIGHT,
@@ -58,16 +100,34 @@ export function ResultGrid(props: ResultGridProps) {
 
   createEffect(
     on(
-      () => props.rows,
+      () => props.resetKey ?? props.rows,
       () => {
+        setEditing(undefined);
         setSelected(undefined);
         scroller.scrollTo(0, 0);
       },
       { defer: true },
     ),
   );
+  // Rows can go (deleted, or filtered out): keep the selection on one that is there.
+  createEffect(() => {
+    const p = selected();
+    if (p && p.row >= count()) setSelected(count() > 0 ? { row: count() - 1, col: p.col } : undefined);
+  });
+  createEffect(() => props.onSelect?.(selected()));
 
-  const cell = (p: Position) => props.rows[p.row]?.[p.col];
+  const select = (p: Position) => {
+    setSelected(p);
+    virtualizer.scrollToIndex(p.row);
+  };
+  props.controls?.({
+    select: (p) => {
+      select(p);
+      scroller.focus();
+    },
+  });
+
+  const cell = (p: Position) => valueAt(p.row, p.col);
   const viewed = createMemo(() => {
     const p = viewing();
     return p ? { column: props.columns[p.col], value: cell(p) ?? null } : undefined;
@@ -75,12 +135,45 @@ export function ResultGrid(props: ResultGridProps) {
 
   const move = (dRow: number, dCol: number) => {
     const current = selected() ?? { row: 0, col: 0 };
-    const next = {
-      row: clamp(current.row + dRow, 0, props.rows.length - 1),
+    select({
+      row: clamp(current.row + dRow, 0, count() - 1),
       col: clamp(current.col + dCol, 0, props.columns.length - 1),
-    };
-    setSelected(next);
-    virtualizer.scrollToIndex(next.row);
+    });
+  };
+
+  // --- editing ---
+
+  const canEdit = (p: Position | undefined): p is Position => !!p && !!props.edit?.editable(p.row, p.col);
+
+  /** Opens the cell's editor, with `initial` replacing its text when typing started it. */
+  const startEdit = (p: Position, initial?: string) => {
+    select(p);
+    setText(initial ?? cell(p) ?? "");
+    dirty = initial !== undefined;
+    setEditing(p);
+  };
+
+  const finishEdit = (save: boolean, then?: [number, number]) => {
+    const p = editing();
+    if (!p) return;
+    setEditing(undefined);
+    if (save && dirty) props.edit?.set(p.row, p.col, text());
+    if (then) move(...then);
+    scroller.focus();
+  };
+
+  const onEditorKey = (e: KeyboardEvent) => {
+    e.stopPropagation(); // the grid's keys do not apply while typing
+    if (e.key === "Escape") {
+      e.preventDefault();
+      finishEdit(false);
+    } else if (e.key === "Enter" && !e.shiftKey && !e.altKey && !e.isComposing && e.keyCode !== 229) {
+      e.preventDefault();
+      finishEdit(true);
+    } else if (e.key === "Tab") {
+      e.preventDefault();
+      finishEdit(true, [0, e.shiftKey ? -1 : 1]);
+    }
   };
 
   const copySelected = async () => {
@@ -92,6 +185,7 @@ export function ResultGrid(props: ResultGridProps) {
 
   const onKeyDown = (e: KeyboardEvent) => {
     const page = Math.max(1, Math.floor(scroller.clientHeight / ROW_HEIGHT) - 1);
+    const p = selected();
     const keys: Record<string, () => void> = {
       ArrowUp: () => move(-1, 0),
       ArrowDown: () => move(1, 0),
@@ -99,14 +193,28 @@ export function ResultGrid(props: ResultGridProps) {
       ArrowRight: () => move(0, 1),
       PageUp: () => move(-page, 0),
       PageDown: () => move(page, 0),
-      Enter: () => setViewing(selected()),
+      Enter: () => (canEdit(p) ? startEdit(p) : setViewing(p)),
+      F2: () => canEdit(p) && startEdit(p),
+      // The full value, also of a cell that ↵ would edit.
+      " ": () => setViewing(p),
     };
-    if ((e.metaKey || e.ctrlKey) && e.key === "c") {
+    const mod = e.metaKey || e.ctrlKey;
+    if (mod && e.key === "c") {
       e.preventDefault();
       copySelected();
+    } else if (props.edit && mod && e.key.toLowerCase() === "s") {
+      e.preventDefault();
+      props.edit.submit();
+    } else if (props.edit && mod && (e.key === "Backspace" || e.key === "Delete")) {
+      e.preventDefault();
+      if (p) props.edit.toggleDelete(p.row);
     } else if (keys[e.key]) {
       e.preventDefault();
       keys[e.key]();
+    } else if (canEdit(p) && e.key.length === 1 && !mod && !e.altKey && !e.isComposing && e.keyCode !== 229) {
+      // Typing over a cell starts editing it, like a spreadsheet.
+      e.preventDefault();
+      startEdit(p, e.key);
     }
   };
 
@@ -149,37 +257,80 @@ export function ResultGrid(props: ResultGridProps) {
           </div>
 
           <For each={virtualizer.getVirtualItems()}>
-            {(item) => (
-              <div
-                class={styles.row}
-                classList={{
-                  [styles.stripe]: item.index % 2 === 1,
-                  [styles.selectedRow]: selected()?.row === item.index,
-                }}
-                style={{
-                  "grid-template-columns": template(),
-                  transform: `translateY(${HEADER_HEIGHT + item.start}px)`,
-                }}
-              >
-                <div class={styles.gutter}>{item.index + 1}</div>
-                <For each={props.rows[item.index]}>
-                  {(value, col) => (
-                    <div
-                      class={`${styles.cell} ${styles[props.columns[col()].kind] ?? ""}`}
-                      classList={{
-                        [styles.null]: value === null,
-                        [styles.selectedCell]: isSelected(item.index, col()),
-                      }}
-                      onMouseDown={() => setSelected({ row: item.index, col: col() })}
-                      onDblClick={() => setViewing({ row: item.index, col: col() })}
-                    >
-                      {value ?? "NULL"}
-                    </div>
-                  )}
-                </For>
-              </div>
-            )}
+            {(item) => {
+              const rowState = () => props.edit?.state(item.index);
+              return (
+                <div
+                  class={styles.row}
+                  classList={{
+                    [styles.stripe]: item.index % 2 === 1,
+                    [styles.selectedRow]: selected()?.row === item.index,
+                    [styles.deletedRow]: rowState() === "deleted",
+                    [styles.addedRow]: rowState() === "added",
+                  }}
+                  style={{
+                    "grid-template-columns": template(),
+                    transform: `translateY(${HEADER_HEIGHT + item.start}px)`,
+                  }}
+                >
+                  <div class={styles.gutter}>{rowState() === "added" ? "+" : item.index + 1}</div>
+                  <For each={props.columns}>
+                    {(column, col) => {
+                      const value = () => valueAt(item.index, col());
+                      return (
+                        <div
+                          class={`${styles.cell} ${styles[column.kind] ?? ""}`}
+                          classList={{
+                            [styles.null]: value() == null,
+                            [styles.changed]: props.edit?.changed(item.index, col()),
+                            [styles.selectedCell]: isSelected(item.index, col()),
+                          }}
+                          onMouseDown={() => setSelected({ row: item.index, col: col() })}
+                          onDblClick={(e) => {
+                            const p = { row: item.index, col: col() };
+                            if (canEdit(p) && !e.altKey) startEdit(p);
+                            else setViewing(p);
+                          }}
+                        >
+                          {value() === undefined ? t().edit.default : (value() ?? "NULL")}
+                        </div>
+                      );
+                    }}
+                  </For>
+                </div>
+              );
+            }}
           </For>
+
+          <Show when={editing()}>
+            {(p) => (
+              <textarea
+                ref={(el) =>
+                  queueMicrotask(() => {
+                    el.focus();
+                    el.setSelectionRange(el.value.length, el.value.length);
+                  })
+                }
+                class={styles.editor}
+                classList={{ [styles.numeric]: props.columns[p().col]?.kind === "number" }}
+                style={{
+                  top: `${HEADER_HEIGHT + p().row * ROW_HEIGHT}px`,
+                  left: `${lefts()[p().col]}px`,
+                  width: `${Math.max(widths()[p().col], 160)}px`,
+                }}
+                rows={Math.min(8, text().split("\n").length)}
+                spellcheck={false}
+                title={t().edit.hint}
+                value={text()}
+                onInput={(e) => {
+                  dirty = true;
+                  setText(e.currentTarget.value);
+                }}
+                onKeyDown={onEditorKey}
+                onBlur={() => finishEdit(true)}
+              />
+            )}
+          </Show>
         </div>
       </div>
 

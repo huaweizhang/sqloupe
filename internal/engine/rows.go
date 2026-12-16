@@ -40,8 +40,9 @@ type kept struct {
 	// A batch: the connection its statements ran on. Any run replaces what
 	// is kept, so the connection is still as the batch left it: its database
 	// (a USE in the batch included), variables and temporary tables. This
-	// holds as long as only Run and readAgain use the session's connection
-	// (Explain and the catalog open their own).
+	// holds as long as only Run, readAgain and Edit use the session's
+	// connection (Explain and the catalog open their own); Edit names its
+	// table in full and changes none of these.
 	conn conn
 }
 

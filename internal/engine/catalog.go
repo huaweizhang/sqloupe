@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -24,8 +25,10 @@ type Schema struct {
 }
 
 type Table struct {
-	Name    string        `json:"name"`
-	Kind    string        `json:"kind"` // table | view
+	Name string `json:"name"`
+	Kind string `json:"kind"` // table | view
+	// OID identifies the table in PostgreSQL, as result columns name it.
+	OID     uint32        `json:"oid,omitempty"`
 	Comment string        `json:"comment,omitempty"`
 	Columns []TableColumn `json:"columns"`
 	Indexes []Index       `json:"indexes,omitempty"`
@@ -39,6 +42,8 @@ type TableColumn struct {
 	NotNull    bool   `json:"notNull"`
 	PrimaryKey bool   `json:"primaryKey"`
 	Comment    string `json:"comment,omitempty"`
+	// Attnum is the column's number in PostgreSQL, as result columns name it.
+	Attnum int `json:"attnum,omitempty"`
 }
 
 // Index is a primary key, unique constraint or index; an expression in it is
@@ -63,7 +68,8 @@ const maxCatalogColumns = 100_000
 // catalogQueries: schemas lists every schema, empty ones too, which can
 // still be selected; columns returns one row per column, in this order:
 // schema, table, kind (table|view), column, type, not null, primary key,
-// column comment, table comment. indexes returns one row per index column:
+// column comment, table comment, and for PostgreSQL the table's OID and the
+// column's number. indexes returns one row per index column:
 // schema, table, index, unique, column (NULL for an expression);
 // foreignKeys one per column: schema, table, constraint, column, referenced
 // schema, table and column.
@@ -79,7 +85,8 @@ var catalogQueries = map[string]struct{ defaultSchema, schemas, columns, indexes
 			       CASE WHEN c.relkind IN ('v', 'm') THEN 'view' ELSE 'table' END,
 			       a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull,
 			       coalesce(a.attnum = ANY (pk.indkey), false),
-			       col_description(c.oid, a.attnum), obj_description(c.oid, 'pg_class')
+			       col_description(c.oid, a.attnum), obj_description(c.oid, 'pg_class'),
+			       c.oid, a.attnum
 			FROM pg_class c
 			JOIN pg_namespace n ON n.oid = c.relnamespace
 			JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
@@ -304,13 +311,16 @@ func groupCatalog(rows [][]*string) []Schema {
 		}
 		s := &schemas[len(schemas)-1]
 		if n := len(s.Tables); n == 0 || s.Tables[n-1].Name != table {
+			oid, _ := strconv.ParseUint(v(9), 10, 32)
 			s.Tables = append(s.Tables, Table{
-				Name: table, Kind: v(2), Comment: strings.TrimSpace(v(8)), Columns: []TableColumn{},
+				Name: table, Kind: v(2), Comment: strings.TrimSpace(v(8)), OID: uint32(oid), Columns: []TableColumn{},
 			})
 		}
 		t := &s.Tables[len(s.Tables)-1]
+		attnum, _ := strconv.Atoi(v(10))
 		t.Columns = append(t.Columns, TableColumn{
 			Name: v(3), Type: v(4), NotNull: isTrue(v(5)), PrimaryKey: isTrue(v(6)), Comment: strings.TrimSpace(v(7)),
+			Attnum: attnum,
 		})
 	}
 	return schemas

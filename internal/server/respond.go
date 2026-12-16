@@ -53,6 +53,7 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	var bad badRequest
 	var refused *engine.RefusedError
 	var dbErr *engine.Error
+	var badEdit *engine.EditError
 	switch {
 	case errors.As(err, &validation):
 		msg := validation.Msg
@@ -60,7 +61,7 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 			msg = lang.Pick(r.Context(), validation.Zh, validation.Msg)
 		}
 		writeError(w, http.StatusBadRequest, msg)
-	case errors.As(err, &bad):
+	case errors.As(err, &bad), errors.As(err, &badEdit):
 		writeError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, store.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not found")

@@ -43,6 +43,20 @@ type Column struct {
 	Name string `json:"name"`
 	Type string `json:"type"` // database type name, e.g. int8, varchar
 	Kind Kind   `json:"kind"`
+	// Source is the table column the values come from unchanged, as the
+	// server reports it; nil for expressions. The UI edits rows through it.
+	Source *Source `json:"source,omitempty"`
+}
+
+// Source is where a result column comes from. MySQL names the table and
+// column; PostgreSQL gives the table's OID and the column's number, which
+// the catalog (Table.OID, TableColumn.Attnum) turns into names.
+type Source struct {
+	Schema string `json:"schema,omitempty"`
+	Table  string `json:"table,omitempty"`
+	Column string `json:"column,omitempty"`
+	OID    uint32 `json:"oid,omitempty"`
+	Attnum int    `json:"attnum,omitempty"`
 }
 
 // Result is the outcome of one statement (or one result set of it).
@@ -66,6 +80,9 @@ type Result struct {
 	// Rereads is set when the rows beyond those shown were not kept: reading
 	// them runs the statement again.
 	Rereads bool `json:"rereads,omitempty"`
+
+	// insertID is the AUTO_INCREMENT value an INSERT generated (MySQL), 0 if none.
+	insertID uint64
 }
 
 // Error is a database error with whatever detail the server provided.
@@ -118,6 +135,9 @@ type conn interface {
 	// MySQL, a schema in PostgreSQL. "" goes back to the connection's default
 	// if an earlier call changed it.
 	useDatabase(ctx context.Context, name string) error
+	// autocommit reports whether a statement outside a transaction commits
+	// on its own; MySQL can turn that off.
+	autocommit() bool
 	serverVersion() string
 	// alive reports whether the connection can still be used after an error.
 	alive() bool

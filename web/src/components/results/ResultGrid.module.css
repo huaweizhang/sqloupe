@@ -153,3 +153,46 @@ button.headerCell:hover {
   box-shadow: inset 0 0 0 1.5px var(--accent);
   border-radius: 2px;
 }
+
+/* ---------- editing ---------- */
+
+.changed {
+  background: var(--warning-soft);
+}
+.addedRow .gutter {
+  color: var(--success);
+  font-weight: 600;
+}
+.addedRow {
+  background: var(--success-soft);
+}
+.deletedRow {
+  background: var(--danger-soft);
+}
+.deletedRow .cell {
+  text-decoration: line-through;
+  color: var(--text-faint);
+}
+
+/* The editor lies over its cell and grows with the lines of the value. */
+.editor {
+  position: absolute;
+  z-index: 1;
+  box-sizing: border-box;
+  min-height: var(--row-height);
+  max-height: 240px;
+  margin: 0;
+  padding: 3px 11px;
+  border: 1.5px solid var(--accent);
+  border-radius: 2px;
+  outline: none;
+  background: var(--bg-input);
+  color: var(--text);
+  font: var(--text-sm) / 18px var(--font-mono);
+  font-variant-ligatures: none;
+  resize: none;
+  box-shadow: var(--shadow-popover);
+}
+.editor.numeric {
+  text-align: right;
+}

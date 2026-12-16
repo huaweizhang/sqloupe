@@ -2,23 +2,59 @@ import CircleCheck from "lucide-solid/icons/circle-check";
 import CircleStop from "lucide-solid/icons/circle-stop";
 import CircleX from "lucide-solid/icons/circle-x";
 import Clock from "lucide-solid/icons/clock";
+import ArrowUp from "lucide-solid/icons/arrow-up";
 import ChevronDown from "lucide-solid/icons/chevron-down";
 import Copy from "lucide-solid/icons/copy";
+import Lock from "lucide-solid/icons/lock";
+import Plus from "lucide-solid/icons/plus";
 import Search from "lucide-solid/icons/search";
 import Sparkles from "lucide-solid/icons/sparkles";
+import Trash from "lucide-solid/icons/trash";
+import Undo2 from "lucide-solid/icons/undo-2";
+import X from "lucide-solid/icons/x";
 import { createEffect, createMemo, createSignal, For, Match, on, onCleanup, Show, Switch, type JSX } from "solid-js";
 import type { Batch, Cell, Result } from "../../api/types";
 import { describeResult, SHARED_ROWS } from "../../lib/ai-context";
+import {
+  addRow,
+  applyEditResult,
+  buildEdit,
+  changeCount,
+  draftValue,
+  editTarget,
+  emptyDraft,
+  isTarget,
+  keepLoaded,
+  removeNewRow,
+  setCell,
+  setNewCell,
+  toggleDelete,
+  type Draft,
+  type EditTarget,
+} from "../../lib/result-edit";
 import { nextSort, viewRows, type Sort } from "../../lib/result-view";
 import { attachResult } from "../../state/ai";
 import { downloadText, resultsToJSON, toDelimited, toJSON } from "../../lib/export";
 import { formatCount, formatDuration } from "../../lib/format";
 import { api } from "../../api/client";
-import { applyPage, runOf, selectResult, state, type Run } from "../../state/app";
+import {
+  applyEditedRows,
+  applyPage,
+  connectionById,
+  draftOf,
+  noteTransaction,
+  runOf,
+  selectResult,
+  serverOffset,
+  setDraft,
+  state,
+  type Run,
+} from "../../state/app";
+import { catalogOf } from "../../state/catalog";
 import { reportError, toast } from "../../state/toast";
 import { Spinner } from "../ui/Button";
 import { Menu, MenuGroup, MenuItem } from "../ui/Menu";
-import { ResultGrid } from "./ResultGrid";
+import { ResultGrid, type GridControls, type GridEdit, type Position } from "./ResultGrid";
 import { t } from "../../i18n";
 import styles from "./ResultsPanel.module.css";
 
@@ -61,6 +97,7 @@ function Outcome(props: { run: Run; batch: Batch; tabId: number }) {
       () => {
         setSort(undefined);
         setFilter("");
+        setEditError(undefined);
       },
       { defer: true },
     ),
@@ -88,6 +125,134 @@ function Outcome(props: { run: Run; batch: Batch; tabId: number }) {
       ];
       return parts.filter(Boolean).join("、");
     },
+  };
+
+  // --- editing ---
+
+  const connection = () => connectionById(state.tabs.find((tab) => tab.id === props.tabId)?.connectionId);
+  /** What the shown result's rows can be written to, or why they cannot. */
+  const target = createMemo(() => {
+    const r = result();
+    const c = connection();
+    if (!r?.columns || !c || props.run.cross) return;
+    return editTarget(r.columns, catalogOf(c.id)?.catalog, c.driver);
+  });
+  const editable = createMemo<EditTarget | undefined>(() => {
+    const tg = target();
+    return isTarget(tg) && !connection()?.readOnly ? tg : undefined;
+  });
+  const readOnlyReason = () => {
+    const tg = target();
+    if (!tg) return;
+    return isTarget(tg) ? (connection()?.readOnly ? t().edit.readOnlyConnection : undefined) : t().edit.readOnly(tg);
+  };
+  const draft = () => draftOf(props.tabId, props.run.selected);
+  const updateDraft = (d: Draft) => setDraft(props.tabId, props.run.selected, d);
+  const pending = () => changeCount(draft());
+  const [selection, setSelection] = createSignal<Position>();
+  const [editError, setEditError] = createSignal<{ title: string; message: string }>();
+  const [submitting, setSubmitting] = createSignal(false);
+  let grid: GridControls | undefined;
+
+  /** A grid row: a shown row of the result, or a new one after them. */
+  const rowAt = (i: number): { row: Cell[] } | { insert: number } =>
+    i < shown().length ? { row: shown()[i] } : { insert: i - shown().length };
+
+  const gridEdit: GridEdit = {
+    added: () => draft().inserts,
+    value: (i, c) => {
+      const at = rowAt(i);
+      return "row" in at ? draftValue(draft(), at.row, c) : draft().inserts[at.insert]?.[c];
+    },
+    state: (i) => {
+      const at = rowAt(i);
+      return "row" in at ? (draft().deletes.has(at.row) ? "deleted" : undefined) : "added";
+    },
+    changed: (i, c) => {
+      const at = rowAt(i);
+      return "row" in at
+        ? (draft().updates.get(at.row)?.has(c) ?? false)
+        : draft().inserts[at.insert]?.[c] !== undefined;
+    },
+    editable: (i, c) => {
+      const tg = editable();
+      if (!tg?.editable[c]) return false;
+      const at = rowAt(i);
+      return "insert" in at || (!draft().deletes.has(at.row) && tg.keyColumns.every((k) => at.row[k] !== null));
+    },
+    set: (i, c, value) => {
+      const at = rowAt(i);
+      updateDraft("row" in at ? setCell(draft(), at.row, c, value) : setNewCell(draft(), at.insert, c, value));
+    },
+    toggleDelete: (i) => {
+      const at = rowAt(i);
+      updateDraft("row" in at ? toggleDelete(draft(), at.row) : removeNewRow(draft(), at.insert));
+    },
+    submit: () => submit(),
+  };
+
+  const newRow = () => {
+    const tg = editable()!;
+    updateDraft(addRow(draft(), tg.editable.length));
+    const col = Math.max(0, tg.editable.indexOf(true));
+    queueMicrotask(() => grid?.select({ row: shown().length + draft().inserts.length - 1, col }));
+  };
+  const deleteRow = () => {
+    const p = selection();
+    if (!p) return toast(t().edit.selectFirst);
+    gridEdit.toggleDelete(p.row);
+    grid?.select(p); // back to the grid, for its keys
+  };
+  const setSelected = (value: Cell | undefined) => {
+    const p = selection();
+    if (!p || !gridEdit.editable(p.row, p.col)) return toast(t().edit.selectFirst);
+    const at = rowAt(p.row);
+    if (value === undefined && "insert" in at) updateDraft(setNewCell(draft(), at.insert, p.col, undefined));
+    else if (value !== undefined) gridEdit.set(p.row, p.col, value);
+    grid?.select(p);
+  };
+  const selectionIsNew = () => {
+    const p = selection();
+    return !!p && "insert" in rowAt(p.row);
+  };
+  const discard = () => {
+    updateDraft(emptyDraft);
+    setEditError(undefined);
+  };
+
+  const submit = async () => {
+    const tg = editable();
+    const r = result();
+    if (!tg || !r || submitting()) return;
+    const d = keepLoaded(draft(), r.rows ?? []);
+    const built = buildEdit(d, tg);
+    if (built.edit.changes.length === 0) return;
+    const { startedAt, selected: index } = props.run;
+    setSubmitting(true);
+    setEditError(undefined);
+    try {
+      const res = await api.tabs.edit(props.tabId, built.edit);
+      if (res.error) {
+        noteTransaction(props.tabId, res.transaction);
+        const e = res.error;
+        setEditError({
+          title: t().edit.failed(res.failed),
+          message: [e.message, e.detail, e.hint].filter(Boolean).join("\n"),
+        });
+        // Show the row whose change failed.
+        const origin = built.origins[res.failed];
+        const row = !origin ? -1 : "row" in origin ? shown().indexOf(origin.row) : shown().length + origin.insert;
+        if (row >= 0) grid?.select({ row, col: selection()?.col ?? 0 });
+        return;
+      }
+      applyEditedRows(props.tabId, startedAt, index, applyEditResult(r.rows ?? [], d, tg, built, res), res.transaction);
+      setDraft(props.tabId, index, emptyDraft);
+      toast(t().edit.submitted(built.edit.changes.length, Boolean(res.transaction)), "success");
+    } catch (e) {
+      reportError(e);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const askAI = () => {
@@ -139,7 +304,7 @@ function Outcome(props: { run: Run; batch: Batch; tabId: number }) {
         <div class={styles.meta}>
           <Show when={result()}>{(r) => <ResultMeta result={r()} view={view} />}</Show>
           <Show when={pageable(props.batch, props.run.selected)}>
-            <LoadMore tabId={props.tabId} batch={props.batch} index={props.run.selected} />
+            <LoadMore tabId={props.tabId} batch={props.batch} index={props.run.selected} blocked={pending() > 0} />
           </Show>
           <Show when={showsError()}>
             <span>{formatDuration(props.batch.durationMs)}</span>
@@ -160,6 +325,76 @@ function Outcome(props: { run: Run; batch: Batch; tabId: number }) {
           </label>
         </Show>
 
+        <Show when={readOnlyReason()}>
+          {(reason) => (
+            <span class={styles.readOnly} title={reason()} aria-label={reason()}>
+              <Lock />
+            </span>
+          )}
+        </Show>
+        <Show when={editable()}>
+          <div class={styles.editTools}>
+            <button
+              type="button"
+              class={styles.tool}
+              title={t().edit.addRow}
+              aria-label={t().edit.addRow}
+              onClick={newRow}
+            >
+              <Plus />
+            </button>
+            <button
+              type="button"
+              class={styles.tool}
+              title={t().edit.deleteRow}
+              aria-label={t().edit.deleteRow}
+              onClick={deleteRow}
+            >
+              <Trash />
+            </button>
+            <button type="button" class={styles.tool} title={t().edit.setNull} onClick={() => setSelected(null)}>
+              NULL
+            </button>
+            <button type="button" class={styles.tool} title={t().edit.setEmpty} onClick={() => setSelected("")}>
+              ''
+            </button>
+            <Show when={selectionIsNew()}>
+              <button
+                type="button"
+                class={styles.tool}
+                title={t().edit.setDefault}
+                onClick={() => setSelected(undefined)}
+              >
+                {t().edit.default}
+              </button>
+            </Show>
+            <Show when={pending() > 0}>
+              <button
+                type="button"
+                class={styles.tool}
+                title={t().edit.discard}
+                aria-label={t().edit.discard}
+                disabled={submitting()}
+                onClick={discard}
+              >
+                <Undo2 />
+              </button>
+            </Show>
+            <button
+              type="button"
+              class={styles.submit}
+              classList={{ [styles.submitReady]: pending() > 0 }}
+              title={t().edit.submit(pending())}
+              aria-label={t().edit.submit(pending())}
+              disabled={pending() === 0 || submitting()}
+              onClick={submit}
+            >
+              {submitting() ? <Spinner /> : <ArrowUp />}
+              <Show when={pending() > 0}>{pending()}</Show>
+            </button>
+          </div>
+        </Show>
+
         <Show when={result()?.columns}>
           <button type="button" class={styles.askAI} title={t().results.askAIHint(SHARED_ROWS)} onClick={askAI}>
             <Sparkles /> {t().results.askAI}
@@ -169,6 +404,27 @@ function Outcome(props: { run: Run; batch: Batch; tabId: number }) {
         <CopyMenu tabId={props.tabId} run={props.run} batch={props.batch} result={result()} view={view} />
       </header>
 
+      <Show when={editError()}>
+        {(e) => (
+          <div class={styles.editError} role="alert">
+            <CircleX />
+            <div>
+              <b>{e().title}</b>
+              <p>{e().message}</p>
+            </div>
+            <button
+              type="button"
+              class={styles.tool}
+              aria-label={t().common.close}
+              title={t().common.close}
+              onClick={() => setEditError(undefined)}
+            >
+              <X />
+            </button>
+          </div>
+        )}
+      </Show>
+
       <Switch>
         <Match when={result()?.columns && result()}>
           {(r) => (
@@ -177,6 +433,10 @@ function Outcome(props: { run: Run; batch: Batch; tabId: number }) {
               rows={shown()}
               sort={sort()}
               onSort={(column) => setSort((current) => nextSort(current, column))}
+              resetKey={`${props.run.startedAt}:${props.run.selected}:${sort()?.column}:${sort()?.dir}:${filter()}`}
+              edit={editable() ? gridEdit : undefined}
+              onSelect={setSelection}
+              controls={(c) => (grid = c)}
             />
           )}
         </Match>
@@ -263,7 +523,7 @@ function pageable(batch: Batch, index: number) {
   return Boolean(batch.runId && r?.columns && r.truncated);
 }
 
-function LoadMore(props: { tabId: number; batch: Batch; index: number }) {
+function LoadMore(props: { tabId: number; batch: Batch; index: number; blocked: boolean }) {
   const [loading, setLoading] = createSignal(false);
   const result = () => props.batch.results[props.index];
   const loaded = () => result().rows?.length ?? 0;
@@ -276,7 +536,7 @@ function LoadMore(props: { tabId: number; batch: Batch; index: number }) {
     const index = props.index;
     setLoading(true);
     try {
-      const page = await api.tabs.rows(props.tabId, runId!, index, loaded(), next());
+      const page = await api.tabs.rows(props.tabId, runId!, index, serverOffset(result()), next());
       applyPage(props.tabId, runId!, index, page);
     } catch (e) {
       reportError(e);
@@ -288,8 +548,8 @@ function LoadMore(props: { tabId: number; batch: Batch; index: number }) {
     <button
       type="button"
       class={styles.loadMore}
-      disabled={loading()}
-      title={result().rereads ? t().results.rereadHint : undefined}
+      disabled={loading() || props.blocked}
+      title={props.blocked ? t().edit.loadMoreBlocked : result().rereads ? t().results.rereadHint : undefined}
       onClick={load}
     >
       {loading() ? <Spinner /> : t().results.loadMore(formatCount(next()))}
@@ -308,6 +568,14 @@ function CopyMenu(props: { tabId: number; run: Run; batch: Batch; result: Result
     const r = props.batch.results[index];
     if (!pageable(props.batch, index)) return { rows: r.rows ?? [], complete: !r.truncated };
     toast(r.rereads ? t().results.rereading : t().results.readingAll, "info");
+    if (r.edited && !r.rereads) {
+      // The server keeps the rows as they were read: those loaded here, which
+      // were edited since, go as they are now, followed by the rest.
+      const offset = serverOffset(r);
+      const rest = await api.tabs.rows(props.tabId, props.batch.runId!, index, offset, 0);
+      const complete = !rest.rowCountAtLeast && offset + rest.rows.length >= rest.rowCount;
+      return { rows: [...(r.rows ?? []), ...rest.rows], complete };
+    }
     const page = await api.tabs.rows(props.tabId, props.batch.runId!, index, 0, 0);
     return { rows: page.rows, complete: !page.rowCountAtLeast && page.rows.length >= page.rowCount };
   };

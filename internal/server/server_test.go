@@ -221,3 +221,34 @@ func TestTransactionsStartEmpty(t *testing.T) {
 		t.Fatalf("transactions: %d %s", rec.Code, rec.Body)
 	}
 }
+
+func TestEditRefusals(t *testing.T) {
+	h := newTestServer(t)
+	for _, ro := range []string{"false", "true"} {
+		conn := `{"name":"c` + ro + `","driver":"postgres","host":"127.0.0.1","port":1,"username":"u","password":null,"database":"","tls":"disable","color":"","readOnly":` + ro + `}`
+		if rec := call(h, "POST", "/api/connections", conn); rec.Code != 201 {
+			t.Fatalf("create connection: %d %s", rec.Code, rec.Body)
+		}
+	}
+	call(h, "POST", "/api/tabs", `{"title":"q","connectionId":1}`)
+	call(h, "POST", "/api/tabs", `{"title":"q","connectionId":2}`)
+
+	edit := `{"schema":"public","table":"t","key":["id"],"columns":["id"],"changes":[{"op":"delete","key":["1"]}]}`
+	if rec := call(h, "POST", "/api/tabs/2/edit", edit); rec.Code != 409 {
+		t.Fatalf("edit on a read-only connection: %d %s", rec.Code, rec.Body)
+	}
+	// Malformed: a delete without its key, checked before connecting.
+	bad := `{"schema":"public","table":"t","key":["id"],"columns":["id"],"changes":[{"op":"delete"}]}`
+	if rec := call(h, "POST", "/api/tabs/1/edit", bad); rec.Code != 400 {
+		t.Fatalf("malformed edit: %d %s", rec.Code, rec.Body)
+	}
+	// Connecting fails (nothing listens on port 1): reported, nothing recorded.
+	rec := call(h, "POST", "/api/tabs/1/edit", edit)
+	var out engine.EditResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || rec.Code != 200 || out.Error == nil || out.Failed != -1 {
+		t.Fatalf("edit without a database: %d %s", rec.Code, rec.Body)
+	}
+	if list := call(h, "GET", "/api/history", ""); strings.TrimSpace(list.Body.String()) != "[]" {
+		t.Fatalf("history = %s", list.Body)
+	}
+}

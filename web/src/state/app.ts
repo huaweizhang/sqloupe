@@ -1,8 +1,20 @@
 import { createSignal } from "solid-js";
 import { createStore, produce } from "solid-js/store";
 import { api } from "../api/client";
-import type { Batch, BatchStatus, Connection, ConnectionInput, Page, Settings, Tab, TxState } from "../api/types";
+import type {
+  Batch,
+  BatchStatus,
+  Cell,
+  Connection,
+  ConnectionInput,
+  Page,
+  Result,
+  Settings,
+  Tab,
+  TxState,
+} from "../api/types";
 import { applyLanguage, t } from "../i18n";
+import { changeCount, emptyDraft, type Draft } from "../lib/result-edit";
 import { sameSql, splitSql, type Script, type Statement } from "../lib/split-sql";
 import { forgetCatalog, refreshCatalog } from "./catalog";
 import { askConfirm } from "./confirm";
@@ -90,16 +102,97 @@ export function applyPage(tabId: number, runId: number, index: number, page: Pag
   const batch = current?.batch;
   if (!current || batch?.runId !== runId || !batch.results[index]) return;
   const result = batch.results[index];
-  const rows = [...(result.rows ?? []).slice(0, page.from), ...page.rows];
+  // Rows read from the first one replace all; edits made since are in them.
+  // Rows read further on come after what is loaded, edits included.
+  const shift = page.from === 0 ? 0 : (result.shift ?? 0);
+  const rows = [...(result.rows ?? []).slice(0, page.from + shift), ...page.rows];
   const results = batch.results.slice();
   results[index] = {
     ...result,
     rows,
-    rowCount: page.rowCount,
+    rowCount: page.rowCount + shift,
     rowCountAtLeast: page.rowCountAtLeast,
-    truncated: Boolean(page.rowCountAtLeast) || rows.length < page.rowCount,
+    truncated: Boolean(page.rowCountAtLeast) || rows.length < page.rowCount + shift,
+    edited: page.from === 0 ? undefined : result.edited,
+    shift: shift || undefined,
   };
   setRun(tabId, { ...current, batch: { ...batch, results } });
+}
+
+/** Where the rows after the loaded ones start on the server, edits taken into account. */
+export const serverOffset = (r: Result) => (r.rows?.length ?? 0) - (r.shift ?? 0);
+
+/**
+ * Puts the rows of an applied edit into a result of the run that is shown,
+ * and the session's transaction state that came with it.
+ */
+export function applyEditedRows(
+  tabId: number,
+  startedAt: number,
+  index: number,
+  edited: { rows: Cell[][]; inserted: number; deleted: number },
+  tx: TxState | undefined,
+) {
+  setTransaction(tabId, tx);
+  const current = runOf(tabId);
+  const batch = current?.batch;
+  if (!current || current.startedAt !== startedAt || !batch?.results[index]) return;
+  const result = batch.results[index];
+  const delta = edited.inserted - edited.deleted;
+  const results = batch.results.slice();
+  results[index] = {
+    ...result,
+    rows: edited.rows,
+    rowCount: Math.max(0, result.rowCount + delta),
+    edited: true,
+    shift: (result.shift ?? 0) + delta || undefined,
+  };
+  setRun(tabId, { ...current, batch: { ...batch, results } });
+}
+
+// --- edits waiting to be applied --------------------------------------------
+//
+// Per tab and result index, for the run shown: they go with the next run.
+
+const [drafts, setDrafts] = createSignal<ReadonlyMap<number, { startedAt: number; byResult: Map<number, Draft> }>>(
+  new Map(),
+);
+
+/** The changes waiting in a result of the tab's current run. */
+export function draftOf(tabId: number, index: number): Draft {
+  const d = drafts().get(tabId);
+  return (d && d.startedAt === runOf(tabId)?.startedAt && d.byResult.get(index)) || emptyDraft;
+}
+
+export function setDraft(tabId: number, index: number, draft: Draft) {
+  const startedAt = runOf(tabId)?.startedAt;
+  if (startedAt === undefined) return;
+  setDrafts((prev) => {
+    const next = new Map(prev);
+    const old = prev.get(tabId);
+    const byResult = new Map(old?.startedAt === startedAt ? old.byResult : undefined);
+    byResult.set(index, draft);
+    next.set(tabId, { startedAt, byResult });
+    return next;
+  });
+}
+
+/** How many changes are waiting in the tab's results. */
+export function pendingEdits(tabId: number): number {
+  const d = drafts().get(tabId);
+  if (!d || d.startedAt !== runOf(tabId)?.startedAt) return 0;
+  let n = 0;
+  for (const draft of d.byResult.values()) n += changeCount(draft);
+  return n;
+}
+
+function forgetDrafts(tabId: number) {
+  if (!drafts().has(tabId)) return;
+  setDrafts((prev) => {
+    const next = new Map(prev);
+    next.delete(tabId);
+    return next;
+  });
 }
 
 type RunListener = (tabId: number, run: Run) => void;
@@ -117,6 +210,18 @@ export async function run(
 ): Promise<Batch | undefined> {
   const tab = state.tabs.find((t) => t.id === tabId);
   if (!tab || statements.length === 0 || runOf(tabId)?.status === "running") return;
+  const pending = pendingEdits(tabId);
+  if (
+    pending > 0 &&
+    !(await askConfirm({
+      title: t().edit.discardTitle,
+      message: t().edit.discardMessage(pending),
+      confirm: t().edit.discardButton,
+      danger: true,
+    }))
+  )
+    return;
+  forgetDrafts(tabId);
 
   const started: Run = {
     status: "running",
@@ -159,6 +264,9 @@ export function endTransaction(tabId: number, how: "COMMIT" | "ROLLBACK") {
   return run(tabId, { statements: [statement], source: how }, true);
 }
 
+/** Records the transaction state a request other than a run reported. */
+export const noteTransaction = (tabId: number, tx: TxState | undefined) => setTransaction(tabId, tx);
+
 function setTransaction(tabId: number, tx: TxState | undefined) {
   setState(
     "transactions",
@@ -186,6 +294,18 @@ async function confirmRollback(tabs: Tab[], action: string): Promise<boolean> {
       action,
     ),
     confirm: t().transaction.confirmButton,
+    danger: true,
+  });
+}
+
+/** Asks before closing tabs whose results hold changes not yet written. */
+async function confirmDiscardEdits(tabs: Tab[]): Promise<boolean> {
+  const pending = tabs.reduce((n, tab) => n + pendingEdits(tab.id), 0);
+  if (pending === 0) return true;
+  return askConfirm({
+    title: t().edit.discardTitle,
+    message: t().edit.closeMessage(pending),
+    confirm: t().edit.closeButton,
     danger: true,
   });
 }
@@ -343,6 +463,7 @@ export async function openAndRun(sql: string, connectionId: number) {
 export async function closeTab(id: number) {
   const tab = state.tabs.find((t) => t.id === id);
   if (!tab) return;
+  if (!(await confirmDiscardEdits([tab]))) return;
   if (!(await confirmRollback([tab], t().transaction.actionClose))) return;
   const siblings = connectionTabs(tab.connectionId);
   const index = siblings.indexOf(tab);
@@ -374,6 +495,7 @@ export async function closeOtherTabs(id = activeTab()?.id) {
 async function closeTabsOf(connectionId: number, action: string, keep?: number) {
   const tabs = connectionTabs(connectionId).filter((tab) => tab.id !== keep);
   if (tabs.length === 0) return;
+  if (!(await confirmDiscardEdits(tabs))) return;
   if (!(await confirmRollback(tabs, action))) return;
 
   const results = await Promise.allSettled(tabs.map((tab) => api.tabs.remove(tab.id)));
@@ -396,6 +518,7 @@ function forgetTab(id: number) {
   pendingSaves.delete(id);
   setRun(id, undefined);
   setTransaction(id, undefined);
+  forgetDrafts(id);
 }
 
 export function renameTab(id: number, title: string) {

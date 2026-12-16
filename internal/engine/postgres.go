@@ -176,6 +176,8 @@ func (c *postgresConn) stopsEarly(sql string) bool {
 	return c.pg.TxStatus() == 'I' && stopsSafely(sql, "postgres")
 }
 
+func (c *postgresConn) autocommit() bool { return true }
+
 func (c *postgresConn) serverVersion() string {
 	return "PostgreSQL " + c.pg.ParameterStatus("server_version")
 }
@@ -200,6 +202,9 @@ func postgresColumns(fields []pgconn.FieldDescription) []Column {
 			name = t.Name
 		}
 		cols[i] = Column{Name: f.Name, Type: name, Kind: postgresKind(name)}
+		if f.TableOID != 0 && f.TableAttributeNumber > 0 {
+			cols[i].Source = &Source{OID: f.TableOID, Attnum: int(f.TableAttributeNumber)}
+		}
 	}
 	return cols
 }

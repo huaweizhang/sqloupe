@@ -177,6 +177,8 @@ func (m *mysqlConn) txState() TxState {
 	return TxNone
 }
 
+func (m *mysqlConn) autocommit() bool { return m.c.IsAutoCommit() }
+
 // stopsEarly: with autocommit off, the next statement opens a transaction.
 func (m *mysqlConn) stopsEarly(sql string) bool {
 	return !m.c.IsInTransaction() && m.c.IsAutoCommit() && stopsSafely(sql, "mysql")
@@ -218,6 +220,7 @@ func finishMySQLResult(res *Result, r *mysql.Result, sql string, start time.Time
 		return
 	}
 	res.AffectedRows = int64(r.AffectedRows)
+	res.insertID = r.InsertId
 	res.Command = mysqlCommand(sql, res.AffectedRows)
 }
 
@@ -290,6 +293,9 @@ func mysqlColumns(fields []*mysql.Field) []Column {
 	for i, f := range fields {
 		name, kind := mysqlType(f)
 		cols[i] = Column{Name: string(f.Name), Type: name, Kind: kind}
+		if len(f.OrgTable) > 0 && len(f.OrgName) > 0 {
+			cols[i].Source = &Source{Schema: string(f.Schema), Table: string(f.OrgTable), Column: string(f.OrgName)}
+		}
 	}
 	return cols
 }

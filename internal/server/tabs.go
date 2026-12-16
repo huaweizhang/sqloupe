@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"sqloupe/internal/engine"
+	"sqloupe/internal/lang"
 	"sqloupe/internal/store"
 )
 
@@ -130,6 +131,63 @@ func (s *Server) runTab(w http.ResponseWriter, r *http.Request) {
 
 	s.record(ctx, conn, historyText(req.Source, req.Statements), batch, started)
 	writeJSON(w, http.StatusOK, batch)
+}
+
+// editTab applies changes made to a result's rows, in the tab's session:
+// inside its transaction if one is open, else in one of their own. What ran
+// goes into the history, like the user's own statements.
+func (s *Server) editTab(w http.ResponseWriter, r *http.Request) {
+	tabID, err := pathID(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	var edit engine.Edit
+	if err := decode(w, r, &edit); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	ctx := r.Context()
+	tab, err := s.store.GetTab(ctx, tabID)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	conn, err := s.store.GetConnection(ctx, tab.ConnectionID)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if conn.ReadOnly {
+		s.fail(w, r, &engine.RefusedError{Msg: lang.Pick(ctx, "这是只读连接，不能修改数据", "This connection is read-only")})
+		return
+	}
+	settings, err := s.store.GetSettings(ctx)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+
+	started := time.Now()
+	res, err := s.engine.Session(tabID).Edit(ctx, engine.Request{
+		ConnectionID: conn.ID,
+		Target: func(ctx context.Context) (engine.Target, error) {
+			return s.savedTarget(ctx, conn)
+		},
+		Timeout: time.Duration(settings.TimeoutSeconds) * time.Second,
+	}, edit)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if len(res.Statements) > 0 {
+		b := engine.Batch{Status: engine.StatusOK, Error: res.Error, DurationMs: res.DurationMs}
+		if res.Error != nil {
+			b.Status = engine.StatusError
+		}
+		s.record(ctx, conn, strings.Join(res.Statements, ";\n")+";", b, started)
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 // listTransactions reports the tabs whose session holds an open transaction,
