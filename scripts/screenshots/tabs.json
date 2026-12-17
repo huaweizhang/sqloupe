@@ -1,0 +1,5 @@
+[
+  {"title": "订单金额", "content": "-- 编号是超过 2^53 的 bigint，金额是 numeric(18,4)：原样显示，不丢精度\nSELECT o.id, c.name AS customer, o.status, o.total, o.paid_at, c.note\nFROM orders o\nJOIN customers c ON c.id = o.customer_id\nORDER BY o.total DESC\nLIMIT 100;\n"},
+  {"title": "大客户", "content": ""},
+  {"title": "商品", "content": "SELECT * FROM products ORDER BY id;\n"}
+]

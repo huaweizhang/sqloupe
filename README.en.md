@@ -171,6 +171,7 @@ make test       # go vet, Go unit tests, TypeScript type check, front-end unit t
 make test-db    # also the engine integration tests against real PG/MySQL (see the notes in the Makefile)
 cd web && npm run format   # Prettier
 make release VERSION=v0.1.0  # archives for every platform plus checksums.txt in dist/
+scripts/screenshots/record.sh  # re-record the screenshots and GIFs in docs/screenshots (needs Docker, Node and Pillow)
 ```
 
 **Releasing**: push a tag starting with `v`. GitHub Actions (`.github/workflows/release.yml`) runs the tests, builds every platform, then creates the Release and uploads the archives:

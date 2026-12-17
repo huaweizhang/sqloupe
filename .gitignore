@@ -1,6 +1,7 @@
 /bin/
 /dist/
 /web/node_modules/
+/scripts/screenshots/node_modules/
 # Build output is embedded into the binary; only the placeholder is tracked.
 /web/dist/*
 !/web/dist/.keep

@@ -171,6 +171,7 @@ make test       # go vet、Go 单元测试、TypeScript 类型检查、前端单
 make test-db    # 再加上针对真实 PG/MySQL 的引擎集成测试（见 Makefile 里的说明）
 cd web && npm run format   # Prettier
 make release VERSION=v0.1.0  # 在 dist/ 里生成各平台的压缩包和 checksums.txt
+scripts/screenshots/record.sh  # 重新录制 docs/screenshots 里的截图和动图（需要 Docker、Node 和 Pillow）
 ```
 
 **发版**：推送一个 `v` 开头的 tag，GitHub Actions（`.github/workflows/release.yml`）会跑完测试、打包各平台，然后创建 Release 并上传压缩包：

@@ -1,0 +1,9 @@
+{
+  "name": "sqloupe-screenshots",
+  "private": true,
+  "description": "Records the README screenshots and GIFs: see record.sh",
+  "type": "module",
+  "dependencies": {
+    "playwright-core": "1.66.0"
+  }
+}
