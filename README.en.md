@@ -7,6 +7,9 @@ A local SQL client for PostgreSQL and MySQL. It is a single binary: start it and
 - **Fast**: about 10 ms from cold start to ready. All front-end assets are embedded in the binary and served from memory.
 - **Exact**: every value comes back as text, so `bigint` and `numeric`/`decimal` never lose precision, and NULL is always distinct from an empty string.
 - **Works like a command-line client**: each tab keeps its own connection, so `BEGIN`, `SET` and temporary tables last across runs.
+- **Edit data in the results**: change cells, add rows, delete rows, then click the up arrow to write them all to the database at once; they apply together or not at all.
+- **AI that writes SQL**: it searches the schema by business terms and reads the table structure before writing, then checks the names it used; when you confirm a result is right, it remembers what it worked out in a knowledge base, so it gets better with use. No data from query results is sent to the model by default.
+- **Cross-database queries**: one script queries several connections step by step and joins the results locally.
 
 ![Demo: describe the data you want, the AI searches the schema, reads the table structure, writes the SQL into the editor, and the query runs](docs/screenshots/demo.gif)
 
@@ -63,11 +66,15 @@ The "Copy" menu at the top right of the results copies the current result as JSO
 
 Click a column name to sort by that column (ascending, descending, off). Number columns compare as numbers, exactly even for big integers and high-precision decimals, and NULLs always come last. The "Filter" box in the results bar keeps the rows in which any column contains the text you type (type `null` to find NULLs). Sorting and filtering happen in the browser, on the loaded rows only; the filter box says so when a result was truncated. Copying the current result and exporting CSV follow the grid's current sort and filter, while "Copy all as JSON" still gives every loaded row in the original order.
 
-**Editing data**: when a result comes from one table and holds that table's primary key (or, without one, a unique key of NOT NULL columns), you can change it in the grid. Double-click a cell, or select it and press `↵` or just type, to edit it: `↵` confirms, `⇧↵` adds a line, `Tab` moves to the next column, `Esc` cancels. "NULL" and "''" in the results bar set the selected cell to NULL or to the empty string (two different things); "+" adds a row, whose untouched columns show DEFAULT and get their defaults; the bin or `⌘⌫` deletes the selected row, and again restores it. Changed cells are yellow, new rows green, rows to delete struck through. When you are done, click the up arrow in the results bar (or press `⌘S` in the grid) to write everything to the database at once:
+**Editing data**: when the columns of a result taken straight from a table (rather than computed by an expression) all come from the same table and include that table's primary key (or, without one, a unique key of NOT NULL columns), you can change it in the grid. Double-click a cell, or select it and press `↵` or just type, to edit it: `↵` confirms, `⇧↵` adds a line, `Tab` moves to the next column, `Esc` cancels. "NULL" and "''" in the results bar set the selected cell to NULL or to the empty string (two different things); "+" adds a row, whose untouched columns show DEFAULT and get their defaults; the bin or `⌘⌫` deletes the selected row, and again restores it. Changed cells are yellow, new rows green, rows to delete struck through. When you are done, click the up arrow in the results bar (or press `⌘S` in the grid) to write everything to the database at once:
+
+![Editing data: change a price and a stock count, set a note to NULL, delete a row, add a row, then write them all with the up arrow; the grid then shows the values the database stored](docs/screenshots/edit.gif)
+
 - It runs in the tab's session; the `UPDATE`, `INSERT` and `DELETE` statements find rows by their key and go into the history. The changes apply together or not at all: if one fails (the row was deleted or its key changed meanwhile, a constraint refuses it), all of them are undone and stay in the grid, to fix and write again.
 - When the tab has an open transaction, the changes go into it (behind a savepoint, so a failure undoes only them) and are not committed for you; likewise with MySQL's autocommit off.
 - Afterwards the grid shows the rows as the database stored them: defaults, generated keys, converted values.
-- A result is read-only when it comes from several tables or a view, lacks part of the key, is a cross-database step, or the connection is read-only; a lock in the results bar tells why on hover. Expression columns (such as `upper(name)`) and binary columns are read-only. This is judged from the structure in the sidebar: refresh it for a table created elsewhere.
+- What mostly counts is the table each column of the result is taken from, not how many tables the SQL joins: the result of a `JOIN` can be edited too, as long as the columns it selects all come from one table and include that table's primary key.
+- A result is read-only when its columns come from several tables or from a view, it lacks part of the key, it is a cross-database step, the connection is read-only, or its rows are groups made by `GROUP BY` or aggregates (`count`, `sum`, `max`, `group_concat` and so on), since a grouped row is not a row of the table. Grouping is read from the statement: `GROUP BY`, `HAVING` or an aggregate in the query itself, or in a subquery or CTE it reads its rows from, counts; a subquery that only filters or computes a value (such as `WHERE id IN (SELECT … GROUP BY …)`) does not, and neither do window calls (`count(*) OVER (…)`). User-defined aggregates are not recognised. A lock in the results bar tells why on hover. Expression columns (such as `upper(name)`) and binary columns are read-only. This is judged from the structure in the sidebar: refresh it for a table created elsewhere.
 - Running again with changes not yet written asks first; write or discard them before loading more rows.
 
 **Transactions**: after `BEGIN` in a tab (or with autocommit off), a ring appears next to the tab name, and the toolbar shows "Transaction open" with "Commit" and "Roll back" buttons. When a statement fails inside a PostgreSQL transaction, the mark turns red: the session refuses everything else until it is rolled back. Sessions live on the server, so the marks survive a page reload. Closing a tab with an open transaction, or changing its connection's settings, asks first, because it closes the connection and rolls the transaction back; deleting a connection says on its confirm button how many transactions will be rolled back. Closing only the browser page does not end a transaction: its locks are held until you come back to commit or roll back, or quit sqloupe (which rolls back every open transaction).
@@ -104,7 +111,7 @@ Click "AI" on the right of the toolbar, or press `⌘I`, to open the chat panel 
 - **Setup**: in Settings, fill in the API address (default `https://api.deepseek.com`; any OpenAI-compatible API works, such as your own model gateway), the API key and the model (default `deepseek-flash`; "Fetch list" reads the list from the API). The key is encrypted and stored locally like connection passwords, and is never sent to the browser. "Extra parameters" are merged into every request. When it is left empty, the model decides: for a model whose name contains `deepseek`, thinking mode is turned off by default (otherwise every answer is preceded by a lot of hidden reasoning, which is slow and costs tokens). For other models nothing is added; fill it in yourself when needed, for example `{"reasoning_effort":"low"}`.
 - One turn (from your message until the AI finishes answering) makes at most 64 requests to the model. You can click "Stop" at any time, and what was already said is kept.
 
-To rename a tab, double-click or right-click its name, or select it and press `F2`. Press `↵` or click elsewhere to save, `Esc` to cancel.
+To rename a tab, double-click or right-click its name, or select it and press `F2`. Press `↵` or click elsewhere to save, `Esc` to cancel. The "⋯" menu at the far end of the tab bar closes the connection's other tabs, or all of them (a fresh empty tab then opens); open transactions and changes not yet written are confirmed first.
 
 Shortcuts: `⌘↵` runs the statement under the cursor (or the selection, if any), and `⇧⌘↵` runs everything. In the result grid, the arrow keys move between cells, `⌘C` copies a cell, and `↵` or a double-click shows the full value; in a result you can edit they edit instead, and Space or an `⌥` double-click shows the full value.
 
@@ -176,11 +183,11 @@ git tag v0.1.0 && git push origin v0.1.0
 main.go               startup, flags, graceful shutdown
 internal/secret       AES-GCM encryption, key kept in the keychain or a file
 internal/store        SQLite storage and migrations (migrations/*.sql)
-internal/engine       connect, run, cancel; postgres.go uses pgconn, mysql.go uses go-mysql
+internal/engine       connect, run, cancel; postgres.go uses pgconn, mysql.go uses go-mysql; edit.go writes grid edits, cross*.go runs cross-database queries
 internal/ai           client for OpenAI-compatible model APIs (streaming, tool calls)
 internal/server       JSON API, local-only access guard, static assets, AI chat
 web/src/api           API types and request helpers
-web/src/lib           SQL splitting (split-sql.ts), formatting, export
+web/src/lib           SQL splitting (split-sql.ts), cross-database scripts (cross-sql.ts), grid edits (result-edit.ts), formatting, export
 web/src/state         app state (connections, tabs, results, schema)
 web/src/components    UI components; styles are CSS Modules plus the design tokens in styles/tokens.css
 ```
