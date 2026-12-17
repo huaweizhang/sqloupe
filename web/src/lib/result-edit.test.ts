@@ -7,6 +7,7 @@ import {
   changeCount,
   editTarget,
   emptyDraft,
+  groupsRows,
   isTarget,
   keepLoaded,
   setCell,
@@ -96,6 +97,55 @@ describe("editTarget", () => {
       table: "pairs",
       columns: ["b"],
     });
+  });
+
+  it("keeps grouped rows read-only, though their columns name a table", () => {
+    const cols = [pg("id", 100, 1, "number"), pg("name", 100, 2), expr("orders")];
+    const sql = "SELECT u.id, u.name, count(*) AS orders FROM users u JOIN o ON o.user_id = u.id GROUP BY u.id, u.name";
+    expect(editTarget(cols, catalog, "postgres", sql)).toEqual({ kind: "grouped" });
+    expect(isTarget(editTarget(cols.slice(0, 2), catalog, "postgres", "SELECT id, name FROM users"))).toBe(true);
+    // Nothing from a table: nothing to explain, as before.
+    expect(editTarget([expr("n")], catalog, "postgres", "SELECT count(*) AS n FROM users")).toBeUndefined();
+  });
+
+  it("tells grouped rows from plain ones", () => {
+    const grouped = [
+      "SELECT id, name FROM users GROUP BY id, name",
+      "select id from users group by id having count(*) > 1",
+      // MySQL allows plain columns next to an aggregate without GROUP BY.
+      "SELECT id, name, COUNT(*) FROM users",
+      "SELECT id, coalesce(sum(score), 0) FROM users",
+      "SELECT id, GROUP_CONCAT(tag SEPARATOR ',') FROM users",
+      "SELECT id, count(*) FILTER (WHERE x) FROM users",
+      "SELECT id, percentile_cont(0.5) WITHIN GROUP (ORDER BY score) FROM users",
+      // A window over an aggregate still groups.
+      "SELECT id, sum(count(*)) OVER () FROM users GROUP BY id",
+      // Rows read from a grouped subquery or CTE.
+      "SELECT * FROM (SELECT id, max(score) AS top FROM users GROUP BY id) t",
+      "SELECT u.* FROM users u JOIN (SELECT id FROM users GROUP BY id) g ON g.id = u.id",
+      "SELECT u.* FROM a JOIN b ON a.x = b.x, (SELECT id FROM users GROUP BY id) u",
+      "WITH g AS (SELECT id FROM users GROUP BY id) SELECT * FROM g",
+      "SELECT id FROM users UNION SELECT max(id) FROM users",
+    ];
+    const plain = [
+      "SELECT * FROM users",
+      "SELECT u.id, u.name FROM users u JOIN o ON o.user_id = u.id",
+      // Subqueries that filter or compute a value leave the rows alone.
+      "SELECT * FROM users WHERE id IN (SELECT user_id FROM o GROUP BY user_id HAVING count(*) > 1)",
+      "SELECT id, (SELECT count(*) FROM o WHERE o.user_id = users.id) AS n FROM users",
+      "SELECT * FROM users WHERE EXISTS (SELECT 1 FROM o GROUP BY x)",
+      // Window calls keep one row per table row.
+      "SELECT id, count(*) OVER (PARTITION BY name ORDER BY id) FROM users",
+      "SELECT id, sum(score) FILTER (WHERE score > 0) OVER w FROM users WINDOW w AS (ORDER BY id)",
+      // Words, not calls.
+      "SELECT id, \"count\", 'group by' AS note FROM users -- sum(x)\n WHERE max > 1",
+      "SELECT id, count FROM users ORDER BY count",
+      "SELECT id FROM users WITH ORDINALITY",
+    ];
+    for (const sql of grouped) expect([sql, groupsRows(sql, "postgres")]).toEqual([sql, true]);
+    for (const sql of plain) expect([sql, groupsRows(sql, "postgres")]).toEqual([sql, false]);
+    expect(groupsRows('SELECT id, `count`, "group by" FROM users # sum(x)', "mysql")).toBe(false);
+    expect(groupsRows("SELECT id FROM users GROUP BY id WITH ROLLUP", "mysql")).toBe(true);
   });
 
   it("uses a unique key of NOT NULL columns when there is no primary key", () => {

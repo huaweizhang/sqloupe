@@ -3,10 +3,12 @@
 // that come back.
 //
 // A result can be edited when its columns come from one table (the server
-// says where each column comes from) and it holds that table's key. Changes
+// says where each column comes from), it holds that table's key, and its rows
+// are not groups (GROUP BY or aggregates, read from the statement). Changes
 // are kept apart from the rows until they are applied, keyed by the row
 // arrays themselves, so sorting and filtering do not lose them.
 import type { Catalog, CatalogTable, Cell, Column, Driver, Edit, EditChange, EditResult } from "../api/types";
+import { tokenize } from "./sql-refs";
 
 export interface EditTarget {
   schema: string;
@@ -26,6 +28,7 @@ export interface EditTarget {
 /** Why a result that comes from tables cannot be edited. */
 export type ReadOnlyReason =
   | { kind: "manyTables" }
+  | { kind: "grouped" }
   | { kind: "view"; table: string }
   | { kind: "noKey"; table: string }
   | { kind: "keyMissing"; table: string; columns: string[] }
@@ -40,11 +43,15 @@ export function editTarget(
   columns: Column[],
   catalog: Catalog | undefined,
   driver: Driver,
+  statement = "",
 ): EditTarget | ReadOnlyReason | undefined {
   if (!catalog) return;
   const resolved = columns.map((c) => resolveSource(c, catalog, driver));
   const tables = new Set(resolved.filter(Boolean).map((r) => r!.table));
   if (tables.size === 0) return;
+  // A grouped row stands for many table rows, though its columns still name
+  // their table: deleting it would delete the one row its key happens to name.
+  if (groupsRows(statement, driver)) return { kind: "grouped" };
   if (tables.size > 1) return { kind: "manyTables" };
   const { schema, table } = resolved.find(Boolean)!;
   const name = table.name;
@@ -64,6 +71,72 @@ export function editTarget(
   const names = [...new Set(sources.filter((s): s is string => s !== undefined))];
   const numbers = names.filter((n) => columns[sources.indexOf(n)].kind === "number");
   return { schema, table: name, key: keyNames, keyColumns, sources, editable, columns: names, numbers };
+}
+
+const AGGREGATES = new Set(
+  `count sum avg min max array_agg string_agg json_agg jsonb_agg json_object_agg jsonb_object_agg json_objectagg
+  json_arrayagg xmlagg bool_and bool_or every bit_and bit_or bit_xor stddev stddev_pop stddev_samp std variance
+  var_pop var_samp corr covar_pop covar_samp percentile_cont percentile_disc mode range_agg range_intersect_agg
+  any_value group_concat grouping`.split(/\s+/),
+);
+const QUERY_START = new Set(["select", "with", "values", "table"]);
+// Clause words: they tell whether a subquery that follows supplies rows.
+const CLAUSES = new Set(
+  `select from where group having order limit offset window union intersect except returning on using set into
+  values with`.split(/\s+/),
+);
+
+/**
+ * Whether the statement's rows are groups: GROUP BY, HAVING or an aggregate
+ * call (not a window one) in the query itself, or in a subquery or CTE it
+ * reads rows from. A subquery that only filters or computes a value (in
+ * WHERE, in the select list) does not count. Aggregates are known by name, so
+ * a user-defined one is missed.
+ */
+export function groupsRows(sql: string, driver: Driver): boolean {
+  const tokens = tokenize(sql, driver);
+  const word = (i: number) => (tokens[i]?.kind === "word" ? tokens[i].text.toLowerCase() : undefined);
+  const punct = (i: number, p: string) => tokens[i]?.kind === "punct" && tokens[i].text === p;
+  /** The index after the parenthesis that closes the one at `open`. */
+  const close = (open: number) => {
+    for (let depth = 0, i = open; i < tokens.length; i++) {
+      if (punct(i, "(")) depth++;
+      else if (punct(i, ")") && --depth === 0) return i + 1;
+    }
+    return tokens.length;
+  };
+  // One frame per open parenthesis. `rows`: this query block's rows are the
+  // result's rows. A parenthesis that is not a subquery (function arguments,
+  // an expression, a join group) belongs to the block around it.
+  const stack: { rows: boolean; clause: string }[] = [{ rows: true, clause: "" }];
+  for (let i = 0; i < tokens.length; i++) {
+    const top = stack[stack.length - 1];
+    if (punct(i, "(")) {
+      if (QUERY_START.has(word(i + 1) ?? "")) {
+        stack.push({ rows: top.rows && (top.clause === "from" || top.clause === "with"), clause: "" });
+      } else stack.push({ ...top });
+      continue;
+    }
+    if (punct(i, ")")) {
+      if (stack.length > 1) stack.pop();
+      continue;
+    }
+    // In a FROM list after ON or USING, a comma starts the next table.
+    if (punct(i, ",") && (top.clause === "on" || top.clause === "using")) top.clause = "from";
+    const w = word(i);
+    if (!w) continue;
+    if (w === "join") top.clause = "from";
+    else if (CLAUSES.has(w) && !(w === "with" && top.clause !== "")) top.clause = w;
+    if (!top.rows) continue;
+    if ((w === "group" && word(i + 1) === "by") || w === "having") return true;
+    if (w === "within" && word(i + 1) === "group") return true;
+    if (AGGREGATES.has(w) && punct(i + 1, "(") && !punct(i - 1, ".")) {
+      let after = close(i + 1);
+      if (word(after) === "filter" && punct(after + 1, "(")) after = close(after + 1);
+      if (word(after) !== "over") return true;
+    }
+  }
+  return false;
 }
 
 export const isTarget = (t: EditTarget | ReadOnlyReason | undefined): t is EditTarget =>

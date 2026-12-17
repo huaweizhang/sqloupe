@@ -135,7 +135,7 @@ function Outcome(props: { run: Run; batch: Batch; tabId: number }) {
     const r = result();
     const c = connection();
     if (!r?.columns || !c || props.run.cross) return;
-    return editTarget(r.columns, catalogOf(c.id)?.catalog, c.driver);
+    return editTarget(r.columns, catalogOf(c.id)?.catalog, c.driver, props.run.statements[r.statement]?.text);
   });
   const editable = createMemo<EditTarget | undefined>(() => {
     const tg = target();

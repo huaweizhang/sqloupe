@@ -209,6 +209,8 @@ export const en: Messages = {
       switch (r.kind) {
         case "manyTables":
           return "Read-only: the result comes from several tables";
+        case "grouped":
+          return "Read-only: the rows are groups (GROUP BY or aggregates), not rows of a table";
         case "view":
           return `Read-only: ${r.table} is a view`;
         case "noKey":

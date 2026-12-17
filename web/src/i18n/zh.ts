@@ -205,6 +205,8 @@ export const zh = {
       switch (r.kind) {
         case "manyTables":
           return "只读：结果来自多张表";
+        case "grouped":
+          return "只读：结果按 GROUP BY 或聚合函数分组，一行不对应表里的一行";
         case "view":
           return `只读：${r.table} 是视图`;
         case "noKey":
