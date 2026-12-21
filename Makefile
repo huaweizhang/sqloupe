@@ -1,6 +1,7 @@
 # sqloupe — build, develop and test.
 #
 #   make            build the single binary into bin/sqloupe
+#   make run        build and run bin/sqloupe
 #   make dev        Go API + Vite dev server with hot reload (http://localhost:5173)
 #   make test       unit tests (Go + TypeScript) and type checks
 #   make test-db    also run the engine tests against real servers (see below)
@@ -9,12 +10,15 @@
 DEV_DATA ?= $(or $(TMPDIR),/tmp/)sqloupe-dev
 BIN      := bin/sqloupe
 
-.PHONY: build web deps dev test test-db release clean
+.PHONY: build run web deps dev test test-db release clean
 
 VERSION  ?= dev
 
 build: web
 	go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" -o $(BIN) .
+
+run: build
+	exec ./$(BIN) $(ARGS)
 
 web: deps
 	cd web && npm run build
