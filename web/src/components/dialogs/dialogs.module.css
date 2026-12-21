@@ -74,6 +74,13 @@
   word-break: break-word;
   animation: fade-in 140ms var(--ease);
 }
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
 .testResult svg {
   width: 15px;
   height: 15px;

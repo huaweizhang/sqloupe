@@ -358,6 +358,19 @@ select.input {
 .toastSuccess svg {
   color: var(--success);
 }
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
 .toastInfo svg {
   color: var(--accent);
 }

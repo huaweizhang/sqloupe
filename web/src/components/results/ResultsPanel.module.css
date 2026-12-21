@@ -307,6 +307,13 @@
   border-radius: var(--radius-lg);
   animation: fade-in 160ms var(--ease);
 }
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
 .scrollArea .notice {
   max-width: none;
 }

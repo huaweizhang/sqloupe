@@ -52,7 +52,14 @@ export function ConnectionList() {
 function ConnectionItem(props: { connection: Connection }) {
   const selected = () => state.selectedConnectionId === props.connection.id;
   const expanded = () => selected() && foldedId() !== props.connection.id;
-  const loading = () => !!catalogOf(props.connection.id)?.loading;
+  const [refreshing, setRefreshing] = createSignal(false);
+  const spinning = () => !!catalogOf(props.connection.id)?.loading || refreshing();
+  const refresh = () => {
+    if (spinning()) return;
+    setRefreshing(true);
+    const minSpin = new Promise((r) => setTimeout(r, 600));
+    Promise.all([loadCatalog(props.connection.id), minSpin]).finally(() => setRefreshing(false));
+  };
   const address = () => {
     const c = props.connection;
     return `${c.host}:${c.port}${c.database ? ` / ${c.database}` : ""}`;
@@ -96,13 +103,13 @@ function ConnectionItem(props: { connection: Connection }) {
             {driverLabel[props.connection.driver]} · {address()}
           </div>
         </div>
-        <span class={styles.itemActions} onClick={(e) => e.stopPropagation()}>
+        <span
+          class={styles.itemActions}
+          classList={{ [styles.itemActionsVisible]: spinning() }}
+          onClick={(e) => e.stopPropagation()}
+        >
           <Show when={expanded()}>
-            <IconButton
-              title={t().connections.refresh}
-              class={loading() ? styles.spinning : ""}
-              onClick={() => loadCatalog(props.connection.id)}
-            >
+            <IconButton title={t().connections.refresh} class={spinning() ? styles.spinning : ""} onClick={refresh}>
               <RefreshCw />
             </IconButton>
           </Show>
