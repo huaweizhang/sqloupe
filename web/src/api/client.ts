@@ -114,6 +114,14 @@ export const api = {
     put: (settings: Settings) => request<Settings>("PUT", "/api/settings", settings),
   },
 
+  /**
+   * Opens the system's file chooser on this machine (the server is local) and
+   * resolves to the chosen path, or "" if the user cancelled. `dir` is where it
+   * starts; "~/" is the home directory. Fails with status 501 where no chooser exists.
+   */
+  pickFile: (title: string, dir = "") =>
+    request<{ path: string }>("POST", "/api/pick-file", { title, dir }).then((r) => r.path),
+
   ai: {
     config: () => get<AIConfig>("/api/ai/config"),
     saveConfig: (input: AIConfigInput) => request<AIConfig>("PUT", "/api/ai/config", input),

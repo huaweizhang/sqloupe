@@ -12,7 +12,7 @@ import type {
   SSHHostKey,
   TLSMode,
 } from "../../api/types";
-import { api } from "../../api/client";
+import { api, ApiError } from "../../api/client";
 import { connectionColors, defaultPort, driverLabel } from "../../lib/format";
 import { fingerprint } from "../../lib/ssh";
 import { connectionTabs, deleteConnection, openTransactionCount, saveConnection } from "../../state/app";
@@ -77,6 +77,25 @@ function ConnectionForm(props: { connection?: Connection; onClose: () => void })
   const [saving, setSaving] = createSignal(false);
   const [test, setTest] = createSignal<PingResult>();
   const [confirmDelete, setConfirmDelete] = createSignal(false);
+  const [picking, setPicking] = createSignal(false);
+  // Set once the server says this machine has no file chooser.
+  const [typeKeyPath, setTypeKeyPath] = createSignal(false);
+
+  async function chooseKey() {
+    if (picking()) return;
+    setPicking(true);
+    try {
+      const current = form.ssh.keyPath;
+      const dir = current ? current.replace(/[^/\\]*$/, "") : "~/.ssh";
+      const path = await api.pickFile(t().connectionDialog.sshKeyPickerTitle, dir);
+      if (path) setForm("ssh", "keyPath", path);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 501) setTypeKeyPath(true);
+      reportError(err);
+    } finally {
+      setPicking(false);
+    }
+  }
 
   // The stored SSH secret is for the stored auth method: a password is no passphrase.
   const keepsSshSecret = () => !!editing?.hasSshSecret && form.ssh.auth === editing.ssh.auth;
@@ -297,12 +316,24 @@ function ConnectionForm(props: { connection?: Connection; onClose: () => void })
             </Match>
             <Match when={form.ssh.auth === "key"}>
               <Field label={t().connectionDialog.sshKeyPath}>
-                <TextInput
-                  value={form.ssh.keyPath}
-                  required
-                  placeholder="~/.ssh/id_ed25519"
-                  onInput={(e) => setForm("ssh", "keyPath", e.currentTarget.value)}
-                />
+                <div class={styles.inline}>
+                  {/* Chosen with the system's file chooser; typed only where there is none. */}
+                  <TextInput
+                    value={form.ssh.keyPath}
+                    required
+                    readOnly={!typeKeyPath()}
+                    placeholder={typeKeyPath() ? "~/.ssh/id_ed25519" : t().connectionDialog.sshKeyNone}
+                    title={form.ssh.keyPath}
+                    onClick={() => !typeKeyPath() && chooseKey()}
+                    onInput={(e) => setForm("ssh", "keyPath", e.currentTarget.value)}
+                  />
+                  <Button disabled={picking()} onClick={chooseKey}>
+                    <Show when={picking()}>
+                      <Spinner />
+                    </Show>
+                    {t().connectionDialog.sshKeyChoose}
+                  </Button>
+                </div>
               </Field>
               <Field
                 label={t().connectionDialog.sshPassphrase}
