@@ -180,6 +180,10 @@ export const zh = {
     hint: "提示",
     running: (statements: number) => `正在执行${statements > 1 ? ` ${statements} 条语句` : ""}…`,
     cellCopied: "已复制单元格",
+    selectedCell: "选中的单元格",
+    copyCell: "复制单元格",
+    rowN: (n: number) => `第 ${n} 行`,
+    selectRowHint: "点击选中整行，⌘C 或右上角的复制只复制这一行",
     characters: (n: string) => `${n} 字符`,
   },
 

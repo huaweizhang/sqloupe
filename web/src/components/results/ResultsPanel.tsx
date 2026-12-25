@@ -34,7 +34,7 @@ import {
 } from "../../lib/result-edit";
 import { nextSort, viewRows, type Sort } from "../../lib/result-view";
 import { attachResult } from "../../state/ai";
-import { downloadText, resultsToJSON, toDelimited, toJSON } from "../../lib/export";
+import { downloadText, resultsToJSON, rowToJSON, toDelimited, toJSON } from "../../lib/export";
 import { formatCount, formatDuration } from "../../lib/format";
 import { api } from "../../api/client";
 import {
@@ -150,6 +150,7 @@ function Outcome(props: { run: Run; batch: Batch; tabId: number }) {
   const updateDraft = (d: Draft) => setDraft(props.tabId, props.run.selected, d);
   const pending = () => changeCount(draft());
   const [selection, setSelection] = createSignal<Position>();
+  const [selectedRow, setSelectedRow] = createSignal<number>();
   const [editError, setEditError] = createSignal<{ title: string; message: string }>();
   const [submitting, setSubmitting] = createSignal(false);
   let grid: GridControls | undefined;
@@ -201,11 +202,11 @@ function Outcome(props: { run: Run; batch: Batch; tabId: number }) {
     const p = selection();
     if (!p) return toast(t().edit.selectFirst);
     gridEdit.toggleDelete(p.row);
-    grid?.select(p); // back to the grid, for its keys
+    grid?.select(p, selectedRow() !== undefined); // back to the grid, for its keys
   };
   const setSelected = (value: Cell | undefined) => {
     const p = selection();
-    if (!p || !gridEdit.editable(p.row, p.col)) return toast(t().edit.selectFirst);
+    if (!p || selectedRow() !== undefined || !gridEdit.editable(p.row, p.col)) return toast(t().edit.selectFirst);
     const at = rowAt(p.row);
     if (value === undefined && "insert" in at) updateDraft(setNewCell(draft(), at.insert, p.col, undefined));
     else if (value !== undefined) gridEdit.set(p.row, p.col, value);
@@ -254,6 +255,10 @@ function Outcome(props: { run: Run; batch: Batch; tabId: number }) {
       setSubmitting(false);
     }
   };
+
+  /** A grid row's values as it shows them, pending edits included; a default is NULL. */
+  const rowValues = (i: number): Cell[] =>
+    (result()?.columns ?? []).map((_, c) => (editable() ? gridEdit.value(i, c) : shown()[i]?.[c]) ?? null);
 
   const askAI = () => {
     const r = result()!;
@@ -401,7 +406,16 @@ function Outcome(props: { run: Run; batch: Batch; tabId: number }) {
           </button>
         </Show>
 
-        <CopyMenu tabId={props.tabId} run={props.run} batch={props.batch} result={result()} view={view} />
+        <CopyMenu
+          tabId={props.tabId}
+          run={props.run}
+          batch={props.batch}
+          result={result()}
+          view={view}
+          selection={selectedRow() !== undefined ? { row: selectedRow()! } : selection() && { cell: selection()! }}
+          rowValues={rowValues}
+          copySelection={() => grid?.copy()}
+        />
       </header>
 
       <Show when={editError()}>
@@ -436,6 +450,7 @@ function Outcome(props: { run: Run; batch: Batch; tabId: number }) {
               resetKey={`${props.run.startedAt}:${props.run.selected}:${sort()?.column}:${sort()?.dir}:${filter()}`}
               edit={editable() ? gridEdit : undefined}
               onSelect={setSelection}
+              onSelectRow={setSelectedRow}
               controls={(c) => (grid = c)}
             />
           )}
@@ -557,7 +572,18 @@ function LoadMore(props: { tabId: number; batch: Batch; index: number; blocked: 
   );
 }
 
-function CopyMenu(props: { tabId: number; run: Run; batch: Batch; result: Result | undefined; view: View }) {
+function CopyMenu(props: {
+  tabId: number;
+  run: Run;
+  batch: Batch;
+  result: Result | undefined;
+  view: View;
+  /** What is selected in the grid: a whole row, or a cell. */
+  selection: { row: number } | { cell: Position } | undefined;
+  rowValues: (row: number) => Cell[];
+  /** Copies the grid's selection, as ⌘C does. */
+  copySelection: () => void;
+}) {
   const tables = () => props.batch.results.map((r, index) => ({ r, index })).filter(({ r }) => r.columns);
   const current = () => (props.result?.columns ? props.result : undefined);
 
@@ -612,6 +638,18 @@ function CopyMenu(props: { tabId: number; run: Run; batch: Batch; result: Result
     copy(text, () => t().results.copiedRows(what));
   };
 
+  const selectedRow = () => (props.selection && "row" in props.selection ? props.selection.row : undefined);
+  const selectedCell = () => (props.selection && "cell" in props.selection ? props.selection.cell : undefined);
+
+  // A row selected by its number: copies are of it alone.
+  const copyRow = (format: "json" | "tsv") => {
+    const r = current()!;
+    const i = selectedRow()!;
+    const row = props.rowValues(i);
+    const text = format === "json" ? rowToJSON(r.columns!, row) : toDelimited(r.columns!, [row], "\t");
+    copy(Promise.resolve(text), () => t().results.copiedRows(t().results.rowN(i + 1)));
+  };
+
   const exportCsv = async () => {
     const r = current()!;
     try {
@@ -657,12 +695,29 @@ function CopyMenu(props: { tabId: number; run: Run; batch: Batch; result: Result
             </>
           }
         >
-          <Show when={current()}>
-            <MenuGroup label={t().results.current}>
-              <MenuItem onSelect={() => copyCurrent("json")}>{t().results.copyJson}</MenuItem>
-              <MenuItem hint={t().results.tsvHint} onSelect={() => copyCurrent("tsv")}>
+          <Show when={current() && selectedRow() !== undefined}>
+            <MenuGroup label={t().results.rowN(selectedRow()! + 1)}>
+              <MenuItem onSelect={() => copyRow("json")}>{t().results.copyJson}</MenuItem>
+              <MenuItem hint={t().results.tsvHint} onSelect={() => copyRow("tsv")}>
                 {t().results.copyTsv}
               </MenuItem>
+            </MenuGroup>
+          </Show>
+          <Show when={current() && selectedCell()}>
+            <MenuGroup label={t().results.selectedCell}>
+              <MenuItem hint="⌘C" onSelect={props.copySelection}>
+                {t().results.copyCell}
+              </MenuItem>
+            </MenuGroup>
+          </Show>
+          <Show when={current()}>
+            <MenuGroup label={t().results.current}>
+              <Show when={selectedRow() === undefined}>
+                <MenuItem onSelect={() => copyCurrent("json")}>{t().results.copyJson}</MenuItem>
+                <MenuItem hint={t().results.tsvHint} onSelect={() => copyCurrent("tsv")}>
+                  {t().results.copyTsv}
+                </MenuItem>
+              </Show>
               <MenuItem onSelect={exportCsv}>{t().results.exportCsv}</MenuItem>
             </MenuGroup>
           </Show>

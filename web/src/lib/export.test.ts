@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Column, Kind } from "../api/types";
-import { resultsToJSON, toDelimited, toJSON } from "./export";
+import { delimitedLine, resultsToJSON, rowToJSON, toDelimited, toJSON } from "./export";
 
 const col = (name: string, kind: Kind = "text"): Column => ({ name, type: kind, kind });
 
@@ -57,5 +57,18 @@ describe("resultsToJSON", () => {
 describe("toDelimited", () => {
   it("quotes fields that need it and leaves NULL empty", () => {
     expect(toDelimited([col("a"), col("b")], [["x,y", null]], ",")).toBe('a,b\r\n"x,y",');
+  });
+});
+
+describe("delimitedLine", () => {
+  it("writes one row without the header", () => {
+    expect(delimitedLine(["a\tb", null, "c"], "\t")).toBe('"a\tb"\t\tc');
+  });
+});
+
+describe("rowToJSON", () => {
+  it("writes one typed object", () => {
+    const json = rowToJSON([col("id", "number"), col("data", "json"), col("note")], ["1", '{"a":1}', null]);
+    expect(json).toBe('{\n  "id": 1,\n  "data": {"a":1},\n  "note": null\n}');
   });
 });

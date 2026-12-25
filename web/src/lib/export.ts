@@ -6,13 +6,17 @@ import type { Cell, Column, Kind } from "../api/types";
  * on paste. NULL becomes an empty field.
  */
 export function toDelimited(columns: Column[], rows: Cell[][], separator: "," | "\t"): string {
+  return [columns.map((c) => c.name), ...rows].map((line) => delimitedLine(line, separator)).join("\r\n");
+}
+
+/** One row as a delimited line, without the header: what a spreadsheet copies of a row. */
+export function delimitedLine(row: Cell[], separator: "," | "\t"): string {
   const needsQuotes = new RegExp(`["\\r\\n${separator}]`);
   const field = (value: Cell) => {
     if (value === null) return "";
     return needsQuotes.test(value) ? `"${value.replaceAll('"', '""')}"` : value;
   };
-  const lines = [columns.map((c) => field(c.name)), ...rows.map((row) => row.map(field))];
-  return lines.map((line) => line.join(separator)).join("\r\n");
+  return row.map(field).join(separator);
 }
 
 /** A result set together with the SQL that produced it. */
@@ -29,6 +33,14 @@ export interface NamedResult {
  */
 export function toJSON(columns: Column[], rows: Cell[][]): string {
   return jsonRows(columns, rows, "");
+}
+
+/** One row as a pretty-printed JSON object keyed by column name, typed like toJSON. */
+export function rowToJSON(columns: Column[], row: Cell[]): string {
+  if (columns.length === 0) return "{}";
+  const keys = uniqueKeys(columns.map((c) => c.name)).map((k) => JSON.stringify(k));
+  const fields = row.map((value, i) => `  ${keys[i]}: ${jsonValue(value, columns[i].kind)}`);
+  return `{\n${fields.join(",\n")}\n}`;
 }
 
 /** Several result sets as one JSON array: `[{ statement, rows }, …]`. */

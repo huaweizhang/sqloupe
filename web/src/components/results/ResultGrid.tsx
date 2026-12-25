@@ -3,9 +3,10 @@ import ArrowDown from "lucide-solid/icons/arrow-down";
 import ArrowUp from "lucide-solid/icons/arrow-up";
 import { createEffect, createMemo, createSignal, For, on, Show } from "solid-js";
 import type { Cell, Column } from "../../api/types";
+import { delimitedLine } from "../../lib/export";
 import type { NewCell } from "../../lib/result-edit";
 import type { Sort } from "../../lib/result-view";
-import { toast } from "../../state/toast";
+import { reportError, toast } from "../../state/toast";
 import { ValueViewer } from "./ValueViewer";
 import { t } from "../../i18n";
 import styles from "./ResultGrid.module.css";
@@ -41,7 +42,10 @@ export interface GridEdit {
 }
 
 export interface GridControls {
-  select: (p: Position) => void;
+  /** Selects a cell, or with `wholeRow` its row, and focuses the grid. */
+  select: (p: Position, wholeRow?: boolean) => void;
+  /** Copies the selected cell, or the selected row as a tab-separated line. */
+  copy: () => void;
 }
 
 interface ResultGridProps {
@@ -58,6 +62,8 @@ interface ResultGridProps {
   resetKey?: unknown;
   edit?: GridEdit;
   onSelect?: (p: Position | undefined) => void;
+  /** The row selected as a whole (by its number), or undefined when a cell is. */
+  onSelectRow?: (row: number | undefined) => void;
   controls?: (c: GridControls) => void;
 }
 
@@ -69,6 +75,8 @@ interface ResultGridProps {
 export function ResultGrid(props: ResultGridProps) {
   let scroller!: HTMLDivElement;
   const [selected, setSelected] = createSignal<Position>();
+  // A click on a row's number selects the row as a whole; `selected` keeps its column.
+  const [wholeRow, setWholeRow] = createSignal(false);
   const [viewing, setViewing] = createSignal<Position>();
   // The cell being edited, and its text so far.
   const [editing, setEditing] = createSignal<Position>();
@@ -104,6 +112,7 @@ export function ResultGrid(props: ResultGridProps) {
       () => {
         setEditing(undefined);
         setSelected(undefined);
+        setWholeRow(false);
         scroller.scrollTo(0, 0);
       },
       { defer: true },
@@ -115,14 +124,20 @@ export function ResultGrid(props: ResultGridProps) {
     if (p && p.row >= count()) setSelected(count() > 0 ? { row: count() - 1, col: p.col } : undefined);
   });
   createEffect(() => props.onSelect?.(selected()));
+  createEffect(() => props.onSelectRow?.(wholeRow() ? selected()?.row : undefined));
 
-  const select = (p: Position) => {
+  const select = (p: Position, whole = false) => {
     setSelected(p);
+    setWholeRow(whole);
     virtualizer.scrollToIndex(p.row);
   };
   props.controls?.({
-    select: (p) => {
-      select(p);
+    select: (p, whole) => {
+      select(p, whole);
+      scroller.focus();
+    },
+    copy: () => {
+      copySelected();
       scroller.focus();
     },
   });
@@ -133,12 +148,16 @@ export function ResultGrid(props: ResultGridProps) {
     return p ? { column: props.columns[p.col], value: cell(p) ?? null } : undefined;
   });
 
+  /** Up and down keep a whole row selected; left and right go back to its cells. */
   const move = (dRow: number, dCol: number) => {
     const current = selected() ?? { row: 0, col: 0 };
-    select({
-      row: clamp(current.row + dRow, 0, count() - 1),
-      col: clamp(current.col + dCol, 0, props.columns.length - 1),
-    });
+    select(
+      {
+        row: clamp(current.row + dRow, 0, count() - 1),
+        col: clamp(current.col + dCol, 0, props.columns.length - 1),
+      },
+      wholeRow() && dCol === 0,
+    );
   };
 
   // --- editing ---
@@ -178,14 +197,25 @@ export function ResultGrid(props: ResultGridProps) {
 
   const copySelected = async () => {
     const p = selected();
-    if (!p) return;
-    await navigator.clipboard.writeText(cell(p) ?? "");
-    toast(t().results.cellCopied, "success");
+    if (!p) return toast(t().edit.selectFirst);
+    try {
+      if (wholeRow()) {
+        const row = props.columns.map((_, col) => valueAt(p.row, col) ?? null);
+        await navigator.clipboard.writeText(delimitedLine(row, "\t"));
+        toast(t().results.copiedRows(t().results.rowN(p.row + 1)), "success");
+      } else {
+        await navigator.clipboard.writeText(cell(p) ?? "");
+        toast(t().results.cellCopied, "success");
+      }
+    } catch (e) {
+      reportError(e);
+    }
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
     const page = Math.max(1, Math.floor(scroller.clientHeight / ROW_HEIGHT) - 1);
-    const p = selected();
+    // A whole row is not a cell: ↵, F2, space and typing do nothing to it.
+    const p = wholeRow() ? undefined : selected();
     const keys: Record<string, () => void> = {
       ArrowUp: () => move(-1, 0),
       ArrowDown: () => move(1, 0),
@@ -207,7 +237,8 @@ export function ResultGrid(props: ResultGridProps) {
       props.edit.submit();
     } else if (props.edit && mod && (e.key === "Backspace" || e.key === "Delete")) {
       e.preventDefault();
-      if (p) props.edit.toggleDelete(p.row);
+      const row = selected()?.row;
+      if (row !== undefined) props.edit.toggleDelete(row);
     } else if (keys[e.key]) {
       e.preventDefault();
       keys[e.key]();
@@ -218,7 +249,7 @@ export function ResultGrid(props: ResultGridProps) {
     }
   };
 
-  const isSelected = (row: number, col: number) => selected()?.row === row && selected()?.col === col;
+  const isSelected = (row: number, col: number) => !wholeRow() && selected()?.row === row && selected()?.col === col;
 
   return (
     <>
@@ -265,6 +296,7 @@ export function ResultGrid(props: ResultGridProps) {
                   classList={{
                     [styles.stripe]: item.index % 2 === 1,
                     [styles.selectedRow]: selected()?.row === item.index,
+                    [styles.wholeRow]: wholeRow() && selected()?.row === item.index,
                     [styles.deletedRow]: rowState() === "deleted",
                     [styles.addedRow]: rowState() === "added",
                   }}
@@ -273,7 +305,13 @@ export function ResultGrid(props: ResultGridProps) {
                     transform: `translateY(${HEADER_HEIGHT + item.start}px)`,
                   }}
                 >
-                  <div class={styles.gutter}>{rowState() === "added" ? "+" : item.index + 1}</div>
+                  <div
+                    class={styles.gutter}
+                    title={t().results.selectRowHint}
+                    onMouseDown={() => select({ row: item.index, col: selected()?.col ?? 0 }, true)}
+                  >
+                    {rowState() === "added" ? "+" : item.index + 1}
+                  </div>
                   <For each={props.columns}>
                     {(column, col) => {
                       const value = () => valueAt(item.index, col());
@@ -285,7 +323,10 @@ export function ResultGrid(props: ResultGridProps) {
                             [styles.changed]: props.edit?.changed(item.index, col()),
                             [styles.selectedCell]: isSelected(item.index, col()),
                           }}
-                          onMouseDown={() => setSelected({ row: item.index, col: col() })}
+                          onMouseDown={() => {
+                            setSelected({ row: item.index, col: col() });
+                            setWholeRow(false);
+                          }}
                           onDblClick={(e) => {
                             const p = { row: item.index, col: col() };
                             if (canEdit(p) && !e.altKey) startEdit(p);

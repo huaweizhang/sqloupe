@@ -181,6 +181,10 @@ export const en: Messages = {
     hint: "Hint",
     running: (statements) => `Running${statements > 1 ? ` ${statements} statements` : ""}…`,
     cellCopied: "Cell copied",
+    selectedCell: "Selected cell",
+    copyCell: "Copy cell",
+    rowN: (n) => `Row ${n}`,
+    selectRowHint: "Click to select the whole row; ⌘C or Copy then copy just this row",
     characters: (n) => plural(n, "character", "characters"),
   },
 
