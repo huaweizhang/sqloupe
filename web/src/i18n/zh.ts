@@ -183,7 +183,7 @@ export const zh = {
     selectedCell: "选中的单元格",
     copyCell: "复制单元格",
     rowN: (n: number) => `第 ${n} 行`,
-    selectRowHint: "点击选中整行，⌘C 或右上角的复制只复制这一行",
+    selectRowHint: "点击选中整行，用 ⌘C 或右上角的复制按钮复制该行。再次点击行号或按 Esc 取消选中",
     characters: (n: string) => `${n} 字符`,
   },
 

@@ -106,13 +106,17 @@ export function ResultGrid(props: ResultGridProps) {
     overscan: 12,
   });
 
+  const clearSelection = () => {
+    setSelected(undefined);
+    setWholeRow(false);
+  };
+
   createEffect(
     on(
       () => props.resetKey ?? props.rows,
       () => {
         setEditing(undefined);
-        setSelected(undefined);
-        setWholeRow(false);
+        clearSelection();
         scroller.scrollTo(0, 0);
       },
       { defer: true },
@@ -121,7 +125,9 @@ export function ResultGrid(props: ResultGridProps) {
   // Rows can go (deleted, or filtered out): keep the selection on one that is there.
   createEffect(() => {
     const p = selected();
-    if (p && p.row >= count()) setSelected(count() > 0 ? { row: count() - 1, col: p.col } : undefined);
+    if (!p || p.row < count()) return;
+    if (count() === 0) clearSelection();
+    else setSelected({ row: count() - 1, col: p.col });
   });
   createEffect(() => props.onSelect?.(selected()));
   createEffect(() => props.onSelectRow?.(wholeRow() ? selected()?.row : undefined));
@@ -130,6 +136,10 @@ export function ResultGrid(props: ResultGridProps) {
     setSelected(p);
     setWholeRow(whole);
     virtualizer.scrollToIndex(p.row);
+  };
+  const toggleRow = (row: number) => {
+    if (wholeRow() && selected()?.row === row) clearSelection();
+    else select({ row, col: selected()?.col ?? 0 }, true);
   };
   props.controls?.({
     select: (p, whole) => {
@@ -217,6 +227,7 @@ export function ResultGrid(props: ResultGridProps) {
     // A whole row is not a cell: ↵, F2, space and typing do nothing to it.
     const p = wholeRow() ? undefined : selected();
     const keys: Record<string, () => void> = {
+      Escape: clearSelection,
       ArrowUp: () => move(-1, 0),
       ArrowDown: () => move(1, 0),
       ArrowLeft: () => move(0, -1),
@@ -251,9 +262,21 @@ export function ResultGrid(props: ResultGridProps) {
 
   const isSelected = (row: number, col: number) => !wholeRow() && selected()?.row === row && selected()?.col === col;
 
+  // Rows and the header stretch past the last column when the grid is narrow.
+  const onGridClick = (e: MouseEvent) => {
+    const target = e.target;
+    if (
+      target === scroller ||
+      (target instanceof Element &&
+        target.matches(`.${styles.canvas}, .${styles.row}, .${styles.header}, .${styles.headerGutter}`))
+    ) {
+      clearSelection();
+    }
+  };
+
   return (
     <>
-      <div ref={scroller} class={styles.scroller} tabIndex={0} onKeyDown={onKeyDown}>
+      <div ref={scroller} class={styles.scroller} tabIndex={0} onKeyDown={onKeyDown} onClick={onGridClick}>
         <div
           class={styles.canvas}
           style={{ width: `${totalWidth()}px`, height: `${HEADER_HEIGHT + virtualizer.getTotalSize()}px` }}
@@ -308,7 +331,7 @@ export function ResultGrid(props: ResultGridProps) {
                   <div
                     class={styles.gutter}
                     title={t().results.selectRowHint}
-                    onMouseDown={() => select({ row: item.index, col: selected()?.col ?? 0 }, true)}
+                    onMouseDown={() => toggleRow(item.index)}
                   >
                     {rowState() === "added" ? "+" : item.index + 1}
                   </div>

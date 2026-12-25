@@ -184,7 +184,8 @@ export const en: Messages = {
     selectedCell: "Selected cell",
     copyCell: "Copy cell",
     rowN: (n) => `Row ${n}`,
-    selectRowHint: "Click to select the whole row; ⌘C or Copy then copy just this row",
+    selectRowHint:
+      "Click to select the row. Use ⌘C or Copy to copy it. Click the row number again or press Esc to deselect.",
     characters: (n) => plural(n, "character", "characters"),
   },
 
